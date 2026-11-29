@@ -22,15 +22,15 @@ from archive.services.fiscal_year_permissions import (
     require_fiscal_permission,
 )
 from archive.domain.shared_documents import (
+    DOCUMENT_ROLE_INVOICE,
+    DOCUMENT_ROLE_PREVIOUS_NOTICE,
+    DOCUMENT_ROLE_SHARED_ATTACHMENT,
     MAX_SHARED_DOCUMENTS,
     create_shared_operation_documents,
-)
-DOCUMENT_ROLE_SHARED_ATTACHMENT = (
-    "shared_attachment"
-)
-
-DOCUMENT_ROLE_INVOICE = (
-    "invoice"
+    get_document_role_label,
+    get_shared_document_limits,
+    normalize_shared_document_role,
+    sync_group_shared_document_names,
 )
 
 
@@ -110,6 +110,11 @@ def _require_manage_permission(
 def _serialize_document(
     document,
 ) -> dict[str, Any]:
+    is_new_invoice = bool(cint(getattr(document, "is_new_invoice", 0)))
+    role = normalize_shared_document_role(
+        getattr(document, "document_role", None),
+        is_new_invoice=is_new_invoice,
+    )
 
     return {
         "name":
@@ -122,10 +127,13 @@ def _serialize_document(
             document.source_operation,
 
         "document_role":
-            document.document_role,
+            role,
+
+        "document_role_label":
+            get_document_role_label(role),
 
         "is_new_invoice":
-            bool(cint(getattr(document, "is_new_invoice", 0))),
+            is_new_invoice,
 
         "file":
             document.file,
@@ -218,8 +226,11 @@ def get_operation_documents(
         )
     )
 
+    limits = get_shared_document_limits()
     invoice = None
-    attachments = []
+    invoice_documents = []
+    previous_notice_documents = []
+    serialized_documents = []
 
     for document in documents:
 
@@ -228,20 +239,14 @@ def get_operation_documents(
                 document
             )
         )
+        serialized_documents.append(serialized)
 
-        if (
-            document.document_role
-            == DOCUMENT_ROLE_INVOICE
-        ):
-            invoice = serialized
-
-        elif (
-            document.document_role
-            == DOCUMENT_ROLE_SHARED_ATTACHMENT
-        ):
-            attachments.append(
-                serialized
-            )
+        if serialized["document_role"] == DOCUMENT_ROLE_INVOICE:
+            if invoice is None:
+                invoice = serialized
+            invoice_documents.append(serialized)
+        else:
+            previous_notice_documents.append(serialized)
 
     can_manage = bool(
         can_manage_operation_attachments(
@@ -256,17 +261,41 @@ def get_operation_documents(
         "operation_group":
             operation.operation_group,
 
+        "documents":
+            serialized_documents,
+
         "invoice":
             invoice,
 
         "has_invoice":
-            bool(invoice),
+            bool(invoice_documents),
+
+        "invoice_documents":
+            invoice_documents,
+
+        "invoice_documents_count":
+            len(invoice_documents),
+
+        "invoice_documents_limit":
+            limits["invoice"],
+
+        "previous_notice_documents":
+            previous_notice_documents,
+
+        "previous_notice_documents_count":
+            len(previous_notice_documents),
+
+        "previous_notice_documents_limit":
+            limits["previous_notice"],
+
+        "max_documents":
+            limits["total"],
 
         "attachments":
-            attachments,
+            previous_notice_documents,
 
         "attachment_count":
-            len(attachments),
+            len(previous_notice_documents),
 
         "permissions": {
             "can_manage":
@@ -286,6 +315,7 @@ def get_operation_documents(
 def add_shared_attachments(
     operation_name: str,
     file_urls: list[str] | str | None = None,
+    document_role: str | None = None,
 ) -> dict[str, Any]:
 
     operation = _get_operation(
@@ -370,6 +400,8 @@ def add_shared_attachments(
     # لا ننشئ Archive Operation Document هنا.
     # ========================================================
 
+    target_role = normalize_shared_document_role(document_role)
+
     created_documents = (
         create_shared_operation_documents(
             operation=
@@ -377,6 +409,9 @@ def add_shared_attachments(
 
             file_docs=
                 file_docs,
+
+            default_role=
+                target_role,
         )
     )
 
@@ -499,83 +534,33 @@ def attach_invoice(
             _("ملف الفاتورة مطلوب.")
         )
 
-    # فحص مبكر لتحسين الرسالة فقط.
-    #
-    # الـ unique constraint داخل
-    # Archive Operation Document
-    # يبقى الحماية النهائية ضد التزامن.
-    existing_invoice = frappe.db.get_value(
-        "Archive Operation Document",
-        {
-            "operation_group":
-                operation.operation_group,
-
-            "document_role":
-                DOCUMENT_ROLE_INVOICE,
-        },
-        "name",
-    )
-
-    if existing_invoice:
-        frappe.throw(
-            _(
-                "تم إرفاق فاتورة لهذه "
-                "العملية مسبقاً."
-            )
-        )
-
     file_doc = (
         get_unattached_uploaded_file(
             file_url
         )
     )
 
-    document = frappe.new_doc(
-        "Archive Operation Document"
+    created_documents = create_shared_operation_documents(
+        operation=operation,
+        file_docs=[
+            {
+                "file_doc": file_doc,
+                "document_role": DOCUMENT_ROLE_INVOICE,
+            }
+        ],
     )
 
-    document.operation_group = (
-        operation.operation_group
-    )
-
-    document.source_operation = (
-        operation.name
-    )
-
-    document.document_role = (
-        DOCUMENT_ROLE_INVOICE
-    )
-
-    document.file = (
-        file_doc.file_url
-    )
-
-    try:
-        document.insert(
-            ignore_permissions=True
-        )
-
-    except frappe.DuplicateEntryError:
-
-        delete_unattached_file(
-            file_doc
-        )
-
+    if not created_documents:
+        delete_unattached_file(file_doc)
         frappe.throw(
-            _(
-                "تم إرفاق فاتورة لهذه "
-                "العملية مسبقاً."
-            )
+            _("هذا الملف مرفق مسبقاً لهذه العملية.")
         )
 
-    _attach_file_to_document(
-        file_doc,
-        document,
-    )
+    document = created_documents[0]
 
     log_operation_event(
         operation.name,
-        "invoice_attached",
+        "attachment_added",
         "تم إرفاق فاتورة العملية",
         details={
             "operation_group":
@@ -584,11 +569,27 @@ def attach_invoice(
             "document":
                 document.name,
 
+            "document_role":
+                DOCUMENT_ROLE_INVOICE,
+
+            "document_role_label":
+                get_document_role_label(DOCUMENT_ROLE_INVOICE),
+
             "file_name":
                 document.file_name,
 
             "file_url":
                 document.file,
+
+            "files": [
+                {
+                    "document": document.name,
+                    "document_role": DOCUMENT_ROLE_INVOICE,
+                    "document_role_label": get_document_role_label(DOCUMENT_ROLE_INVOICE),
+                    "file_name": document.file_name,
+                    "file_url": document.file,
+                }
+            ],
         },
         event_source="User",
     )
@@ -675,8 +676,9 @@ def delete_operation_document(
         "name",
     )
 
-    role = (
-        document.document_role
+    role = normalize_shared_document_role(
+        document.document_role,
+        is_new_invoice=bool(cint(getattr(document, "is_new_invoice", 0))),
     )
 
     # نحذف الكيان أولاً.
@@ -695,17 +697,17 @@ def delete_operation_document(
             ignore_permissions=True
         )
 
+    sync_group_shared_document_names(operation.operation_group)
+
     event_title = (
         "تم حذف فاتورة العملية"
-        if role
-        == DOCUMENT_ROLE_INVOICE
-        else
-        "تم حذف مرفق مشترك من العملية"
+        if role == DOCUMENT_ROLE_INVOICE
+        else "تم حذف إشعار سابق من العملية"
     )
 
     log_operation_event(
         operation.name,
-        "operation_document_deleted",
+        "attachment_deleted",
         event_title,
         details={
             "operation_group":
@@ -716,6 +718,9 @@ def delete_operation_document(
 
             "document_role":
                 role,
+
+            "document_role_label":
+                get_document_role_label(role),
 
             "file_name":
                 document_data["file_name"],
@@ -781,6 +786,9 @@ def get_operation_number_context(
         normalize_operation_no,
     )
 
+    limits = get_shared_document_limits()
+    can_manage_attachments = bool(can_manage_operation_attachments())
+
     operation_no = cstr(
         operation_no
     ).strip()
@@ -794,8 +802,12 @@ def get_operation_number_context(
             "parts_count": 0,
             "documents": [],
             "documents_count": 0,
-            "max_documents":
-                MAX_SHARED_DOCUMENTS,
+            "invoice_documents_count": 0,
+            "previous_notice_documents_count": 0,
+            "invoice_documents_limit": limits["invoice"],
+            "previous_notice_documents_limit": limits["previous_notice"],
+            "max_documents": limits["total"],
+            "can_manage_attachments": can_manage_attachments,
         }
 
 
@@ -812,8 +824,12 @@ def get_operation_number_context(
             "parts_count": 0,
             "documents": [],
             "documents_count": 0,
-            "max_documents":
-                MAX_SHARED_DOCUMENTS,
+            "invoice_documents_count": 0,
+            "previous_notice_documents_count": 0,
+            "invoice_documents_limit": limits["invoice"],
+            "previous_notice_documents_limit": limits["previous_notice"],
+            "max_documents": limits["total"],
+            "can_manage_attachments": can_manage_attachments,
         }
 
 
@@ -846,8 +862,12 @@ def get_operation_number_context(
             "parts_count": 0,
             "documents": [],
             "documents_count": 0,
-            "max_documents":
-                MAX_SHARED_DOCUMENTS,
+            "invoice_documents_count": 0,
+            "previous_notice_documents_count": 0,
+            "invoice_documents_limit": limits["invoice"],
+            "previous_notice_documents_limit": limits["previous_notice"],
+            "max_documents": limits["total"],
+            "can_manage_attachments": can_manage_attachments,
         }
 
 
@@ -874,6 +894,8 @@ def get_operation_number_context(
 
 
     documents = []
+    invoice_count = 0
+    previous_notice_count = 0
 
     for document_name in document_names:
 
@@ -882,11 +904,12 @@ def get_operation_number_context(
             document_name,
         )
 
-        documents.append(
-            _serialize_document(
-                document
-            )
-        )
+        serialized = _serialize_document(document)
+        documents.append(serialized)
+        if serialized["document_role"] == DOCUMENT_ROLE_INVOICE:
+            invoice_count += 1
+        else:
+            previous_notice_count += 1
 
 
     return {
@@ -916,8 +939,23 @@ def get_operation_number_context(
         "documents_count":
             len(documents),
 
+        "invoice_documents_count":
+            invoice_count,
+
+        "previous_notice_documents_count":
+            previous_notice_count,
+
+        "invoice_documents_limit":
+            limits["invoice"],
+
+        "previous_notice_documents_limit":
+            limits["previous_notice"],
+
         "max_documents":
-            MAX_SHARED_DOCUMENTS,
+            limits["total"],
+
+        "can_manage_attachments":
+            can_manage_attachments,
     }
 
 
@@ -1095,6 +1133,9 @@ def lookup_operation_numbers(
     )
 
 
+    limits = get_shared_document_limits()
+    can_manage_attachments = bool(can_manage_operation_attachments())
+
     if not normalized_query:
 
         return {
@@ -1113,8 +1154,17 @@ def lookup_operation_numbers(
             "suggestions":
                 [],
 
+            "invoice_documents_limit":
+                limits["invoice"],
+
+            "previous_notice_documents_limit":
+                limits["previous_notice"],
+
             "max_documents":
-                MAX_SHARED_DOCUMENTS,
+                limits["total"],
+
+            "can_manage_attachments":
+                can_manage_attachments,
         }
 
 
@@ -1374,8 +1424,21 @@ def lookup_operation_numbers(
                 "creation asc",
         )
 
+        invoice_count = 0
+        previous_notice_count = 0
         for doc_row in documents:
-            doc_row["is_new_invoice"] = bool(cint(doc_row.get("is_new_invoice")))
+            is_new_inv = bool(cint(doc_row.get("is_new_invoice")))
+            norm_role = normalize_shared_document_role(
+                doc_row.get("document_role"),
+                is_new_invoice=is_new_inv,
+            )
+            doc_row["is_new_invoice"] = is_new_inv
+            doc_row["document_role"] = norm_role
+            doc_row["document_role_label"] = get_document_role_label(norm_role)
+            if norm_role == DOCUMENT_ROLE_INVOICE:
+                invoice_count += 1
+            else:
+                previous_notice_count += 1
 
         exact = {
             "exists":
@@ -1410,6 +1473,12 @@ def lookup_operation_numbers(
                     documents
                 ),
 
+            "invoice_documents_count":
+                invoice_count,
+
+            "previous_notice_documents_count":
+                previous_notice_count,
+
             "request_date":
                 (
                     original_part.request_date
@@ -1438,6 +1507,15 @@ def lookup_operation_numbers(
         "suggestions":
             suggestions,
 
+        "invoice_documents_limit":
+            limits["invoice"],
+
+        "previous_notice_documents_limit":
+            limits["previous_notice"],
+
         "max_documents":
-            MAX_SHARED_DOCUMENTS,
+            limits["total"],
+
+        "can_manage_attachments":
+            can_manage_attachments,
     }

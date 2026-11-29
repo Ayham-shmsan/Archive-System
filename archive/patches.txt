@@ -12,6 +12,8 @@ archive.patches.v1_0.setup_device_licenses_sidebar_and_role
 archive.patches.v1_0.setup_device_licenses_sidebar_and_role # 2026-11-26-admin-grant
 archive.patches.v1_0.setup_users_sidebar_and_role
 archive.patches.v1_0.setup_swift_attachments_report_screen_and_roles
+archive.patches.v1_0.migrate_shared_documents_to_invoice_and_previous_notice
+archive.patches.v1_0.rename_existing_shared_documents_by_operation_and_year
 
 [post_fixture_sync]
 # Patches added in this section will be executed after fixtures and customizations

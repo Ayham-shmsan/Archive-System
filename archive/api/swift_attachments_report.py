@@ -56,14 +56,16 @@ ATTACHMENT_TYPE_PRIORITY = {
 	"final_swift": 1,
 	"extraction_source": 2,
 	"new_invoice": 3,
-	"shared_attachment": 4,
+	"invoice": 4,
+	"previous_notice": 5,
 }
 
 ATTACHMENT_TYPE_CODE = {
 	"final_swift": 0,
 	"extraction_source": 1,
 	"new_invoice": 2,
-	"shared_attachment": 3,
+	"invoice": 3,
+	"previous_notice": 4,
 }
 
 SNAPSHOT_CACHE_VERSION_KEY = "archive:swift_attachments_snapshot:ver"
@@ -72,8 +74,9 @@ SNAPSHOT_CACHE_TTL_SECONDS = 300
 ATTACHMENT_TYPE_LABELS = {
 	"final_swift": "سويفت نهائي",
 	"extraction_source": "ملف استخراج",
-	"new_invoice": "فاتورة جديدة",
-	"shared_attachment": "مرفق مشترك",
+	"new_invoice": "فاتورة العملية",
+	"invoice": "فاتورة العملية",
+	"previous_notice": "إشعار سابق",
 }
 
 OPERATION_SELECT_FIELDS = (
@@ -255,7 +258,12 @@ def _build_operation_search_blob(
 	op: dict[str, Any],
 	country_ar_cache: dict[str, str] | None = None,
 ) -> str:
-	existing = cstr(op.get("search_text") or "").strip()
+	"""
+	Builds a normalized search blob strictly from Archive Operation metadata fields.
+	Deliberately excludes attachment file paths/names (which exist in Archive Operation.search_text)
+	so searching a specific filename matches ONLY that attachment link rather than falsely
+	marking every unrelated attachment of the same operation as matched.
+	"""
 	country = cstr(op.get("country") or "").strip()
 	if country:
 		if country_ar_cache is not None:
@@ -265,20 +273,28 @@ def _build_operation_search_blob(
 				country_ar_cache[country] = country_ar
 		else:
 			country_ar = _(country)
-		extra_country = normalize_search_text(f"{country} {country_ar}")
 	else:
 		country_ar = ""
-		extra_country = ""
-	if existing:
-		return f"{existing} {extra_country}".strip() if extra_country else existing
+
+	op_no = cstr(op.get("operation_no") or "").strip()
+	fy = cstr(op.get("fiscal_year") or "").strip()
+	ys = _format_year_short(op)
+	fsq = cint(op.get("fiscal_sequence"))
+	amt = flt(op.get("amount"))
+	amt_str = str(int(amt)) if amt and amt == int(amt) else (str(amt) if amt else "")
+
 	parts = [
 		op.get("name"),
 		op.get("serial_no"),
-		op.get("fiscal_year"),
-		op.get("fiscal_sequence"),
-		op.get("operation_no"),
+		fy,
+		fsq if fsq else "",
+		f"{fy}-{fsq}" if (fy and fsq) else "",
+		op_no,
+		f"{op_no}/{ys}" if (op_no and ys) else "",
+		f"{op_no}-{ys}" if (op_no and ys) else "",
+		"محضورة" if cint(op.get("is_blocked_operation")) else "",
 		op.get("customer"),
-		op.get("amount"),
+		amt_str,
 		op.get("currency"),
 		op.get("beneficiary_name"),
 		op.get("beneficiary_account"),
@@ -291,6 +307,8 @@ def _build_operation_search_blob(
 		op.get("transferring_bank"),
 		op.get("from_account"),
 		op.get("reference_no"),
+		op.get("execution_datetime"),
+		op.get("request_date"),
 		op.get("notes"),
 		op.get("user_notes"),
 		op.get("status"),
@@ -641,12 +659,14 @@ def _collect_operation_attachment_entries(
 		content_hash: str | None = None,
 		uploaded_at: Any = None,
 		uploaded_by: str | None = None,
+		is_shared: int = 0,
 	) -> None:
 		norm_url = _normalize_file_url(url)
 		if not norm_url:
 			return
 		fmeta = file_meta_map.get(norm_url) or {}
 		resolved_hash = cstr(content_hash or fmeta.get("content_hash") or "").strip().lower()
+		physical_name = _extract_file_name(fmeta.get("file_name"), norm_url)
 		resolved_name = _extract_file_name(file_name or fmeta.get("file_name"), norm_url)
 		resolved_ext = cstr(file_ext or "").strip().lstrip(".").lower() or _extract_extension(resolved_name, norm_url)
 		resolved_size = cint(file_size or fmeta.get("file_size") or 0)
@@ -660,11 +680,13 @@ def _collect_operation_attachment_entries(
 				"dedup_key": f"hash:{resolved_hash}" if resolved_hash else f"url:{norm_url.lower()}",
 				"attachment_type": attachment_type,
 				"file_name": resolved_name,
+				"physical_file_name": physical_name,
 				"file_extension": resolved_ext,
 				"file_kind": _detect_file_kind(resolved_ext),
 				"file_size": resolved_size,
 				"uploaded_at": cstr(resolved_uploaded_at or ""),
 				"uploaded_by": resolved_uploaded_by,
+				"is_shared": 1 if is_shared else 0,
 			}
 		)
 
@@ -693,7 +715,7 @@ def _collect_operation_attachment_entries(
 		elif cint(att.get("is_extraction_source")):
 			att_type = "extraction_source"
 		else:
-			att_type = "shared_attachment"
+			att_type = "previous_notice"
 		_push(
 			att["_norm_url"],
 			att_type,
@@ -706,11 +728,11 @@ def _collect_operation_attachment_entries(
 	op_group = cstr(op.get("operation_group") or "").strip()
 	if op_group:
 		for doc in group_docs_map.get(op_group, []):
-			doc_role = cstr(doc.get("document_role") or "").strip()
-			if doc_role == "invoice" or cint(doc.get("is_new_invoice")):
-				att_type = "new_invoice"
+			doc_role = cstr(doc.get("document_role") or "").strip().lower()
+			if cint(doc.get("is_new_invoice")) or doc_role == "invoice":
+				att_type = "invoice"
 			else:
-				att_type = "shared_attachment"
+				att_type = "previous_notice"
 			_push(
 				doc["_norm_url"],
 				att_type,
@@ -720,6 +742,7 @@ def _collect_operation_attachment_entries(
 				content_hash=doc.get("content_hash"),
 				uploaded_at=doc.get("creation"),
 				uploaded_by=doc.get("owner"),
+				is_shared=1,
 			)
 
 	return entries
@@ -758,11 +781,15 @@ def _compute_facets_from_operations(
 	return {k: sorted(v) for k, v in facet_sets.items()}
 
 
-def _is_file_url_authorized_for_user(file_url: str, user: str | None = None) -> tuple[bool, dict[str, Any] | None]:
+def _is_file_url_authorized_for_user(
+	file_url: str,
+	user: str | None = None,
+	preferred_operation: str | None = None,
+) -> tuple[bool, dict[str, Any] | None]:
 	"""
 	Strict server-side authorization check: verifies that `file_url` is genuinely linked to at
 	least ONE Archive Operation inside the user's allowed view fiscal years, and returns the
-	latest matching authorized operation metadata (for clean ZIP naming / metadata).
+	preferred (if authorized & linked) or latest matching authorized operation metadata.
 	"""
 	norm_url = _normalize_file_url(file_url)
 	if not norm_url:
@@ -771,6 +798,40 @@ def _is_file_url_authorized_for_user(file_url: str, user: str | None = None) -> 
 	allowed_years = get_allowed_fiscal_years("view", user=user, only_open=False)
 	if not allowed_years:
 		return False, None
+
+	pref_op = cstr(preferred_operation or "").strip()
+	if pref_op:
+		pref_rows = frappe.db.sql(
+			"""
+			SELECT op.name, op.operation_no, op.fiscal_year, op.execution_datetime, op.request_date
+			FROM `tabArchive Operation` op
+			WHERE op.name = %(op_name)s
+			  AND op.fiscal_year IN %(years)s
+			  AND (
+			      op.extraction_source_file = %(url)s
+			      OR op.final_swift_file = %(url)s
+			      OR EXISTS (
+			          SELECT 1 FROM `tabArchive Operation Attachment` att
+			          WHERE att.parent = op.name
+			            AND att.parenttype = 'Archive Operation'
+			            AND att.file = %(url)s
+			      )
+			      OR (
+			          IFNULL(op.operation_group, '') != ''
+			          AND EXISTS (
+			              SELECT 1 FROM `tabArchive Operation Document` doc
+			              WHERE doc.operation_group = op.operation_group
+			                AND doc.file = %(url)s
+			          )
+			      )
+			  )
+			LIMIT 1
+			""",
+			{"op_name": pref_op, "years": tuple(allowed_years), "url": norm_url},
+			as_dict=True,
+		)
+		if pref_rows:
+			return True, pref_rows[0]
 
 	# 1. Direct fields on Archive Operation
 	direct_ops = frappe.db.sql(
@@ -874,6 +935,23 @@ def _compute_snapshot_fingerprint(allowed_years: list[str]) -> str:
 	return f"{op_sig[0]}:{op_sig[1]}|{doc_sig[0]}:{doc_sig[1]}|{att_sig[0]}:{att_sig[1]}"
 
 
+def _resolve_snapshot_group_key(op: dict[str, Any]) -> str:
+	"""
+	Canonical grouping key for Swift Attachments Report:
+	- Blocked operations or operations without an operation_no stay isolated per record.
+	- Normal multi-part operations sharing an operation_group (or fiscal_year + operation_no) group together.
+	"""
+	op_name = cstr(op.get("name") or "").strip()
+	op_no = cstr(op.get("operation_no") or "").strip()
+	if cint(op.get("is_blocked_operation")) or not op_no:
+		return f"OP::{op_name}"
+	group = cstr(op.get("operation_group") or "").strip()
+	if group:
+		return f"GRP::{group}"
+	fy = cstr(op.get("fiscal_year") or "").strip()
+	return f"NO::{fy}::{op_no}"
+
+
 def _build_relational_snapshot_payload(
 	allowed_years: list[str],
 	sys_tz: ZoneInfo | None,
@@ -882,7 +960,8 @@ def _build_relational_snapshot_payload(
 	"""
 	Builds a compact, zero-duplication relational snapshot of operations, unique files,
 	and links for the requested fiscal years. Pre-sorted by execution_datetime desc so
-	client-side search, 18 filters, deduplication, sorting, and pagination execute in <5 ms.
+	client-side search, 18 filters, deduplication, grouping, sorting, and pagination
+	execute in <5 ms.
 	"""
 	empty_facets = {
 		"customer": [],
@@ -896,6 +975,7 @@ def _build_relational_snapshot_payload(
 		return {
 			"facets": empty_facets,
 			"users": [],
+			"link_names": [],
 			"operations": [],
 			"files": [],
 			"links": [],
@@ -908,6 +988,7 @@ def _build_relational_snapshot_payload(
 		return {
 			"facets": empty_facets,
 			"users": [],
+			"link_names": [],
 			"operations": [],
 			"files": [],
 			"links": [],
@@ -929,6 +1010,9 @@ def _build_relational_snapshot_payload(
 	users_list: list[str] = []
 	user_idx_by_label: dict[str, int] = {}
 
+	link_names_list: list[str] = []
+	link_name_idx_by_val: dict[str, int] = {}
+
 	def _intern_user(email: str) -> int:
 		label = user_names_map.get(email, email) or ""
 		idx = user_idx_by_label.get(label)
@@ -938,12 +1022,35 @@ def _build_relational_snapshot_payload(
 			user_idx_by_label[label] = idx
 		return idx
 
+	def _intern_link_name(name: str) -> int:
+		clean = cstr(name or "").strip()
+		if not clean:
+			return -1
+		idx = link_name_idx_by_val.get(clean)
+		if idx is None:
+			idx = len(link_names_list)
+			link_names_list.append(clean)
+			link_name_idx_by_val[clean] = idx
+		return idx
+
+	# Pre-collect attachments per op so sibling parts of any group that has at least 1
+	# attachment are included in compact_ops (keeps total amount & part list 100% accurate).
+	att_entries_by_op: list[list[dict[str, Any]]] = []
+	group_keys_by_op: list[str] = []
+	groups_with_attachments: set[str] = set()
+	for op in operations:
+		gkey = _resolve_snapshot_group_key(op)
+		entries = _collect_operation_attachment_entries(op, group_docs_map, child_atts_map, file_meta_map)
+		group_keys_by_op.append(gkey)
+		att_entries_by_op.append(entries)
+		if entries:
+			groups_with_attachments.add(gkey)
+
 	# Deduplicate links per (file_idx, op_idx, type_code) while preserving op_idx ASC order
 	links: list[list[Any]] = []
 
-	for op in operations:
-		att_entries = _collect_operation_attachment_entries(op, group_docs_map, child_atts_map, file_meta_map)
-		if not att_entries:
+	for op, gkey, att_entries in zip(operations, group_keys_by_op, att_entries_by_op):
+		if not att_entries and gkey not in groups_with_attachments:
 			continue
 
 		op_idx = len(compact_ops)
@@ -958,9 +1065,11 @@ def _build_relational_snapshot_payload(
 		compact_ops.append(
 			{
 				"n": op["name"],
+				"g": gkey,
 				"no": cstr(op.get("operation_no") or "").strip(),
 				"fy": cstr(op.get("fiscal_year") or "").strip(),
 				"ys": _format_year_short(op),
+				"fsq": cint(op.get("fiscal_sequence")),
 				"cu": cstr(op.get("customer") or "").strip(),
 				"bn": cstr(op.get("beneficiary_name") or "").strip(),
 				"ba": cstr(op.get("beneficiary_account") or "").strip(),
@@ -977,6 +1086,8 @@ def _build_relational_snapshot_payload(
 				"st": cstr(op.get("status") or "").strip(),
 				"ex": exec_raw,
 				"ed": exec_date_obj.isoformat() if exec_date_obj else "",
+				"rd": cstr(op.get("request_date") or "").strip(),
+				"ca": cstr(op.get("creation") or "").strip(),
 				"bl": 1 if cint(op.get("is_blocked_operation")) else 0,
 				"sb": _build_operation_search_blob(op, country_ar_cache=country_ar_cache),
 			}
@@ -988,6 +1099,7 @@ def _build_relational_snapshot_payload(
 			f_idx = file_idx_by_key.get(dkey)
 			up_at = entry["uploaded_at"]
 			up_by_idx = _intern_user(entry["uploaded_by"])
+			phys_name = entry.get("physical_file_name") or entry["file_name"]
 			if f_idx is None:
 				f_idx = len(compact_files)
 				file_idx_by_key[dkey] = f_idx
@@ -995,8 +1107,8 @@ def _build_relational_snapshot_payload(
 					{
 						"k": dkey,
 						"u": entry["file_url"],
-						"fn": entry["file_name"],
-						"fn_n": normalize_search_text(entry["file_name"]),
+						"fn": phys_name,
+						"fn_n": normalize_search_text(phys_name),
 						"fe": entry["file_extension"],
 						"fk": entry["file_kind"],
 						"fs": entry["file_size"],
@@ -1012,14 +1124,32 @@ def _build_relational_snapshot_payload(
 					fobj["ua"] = up_at
 					fobj["ub"] = up_by_idx
 
-			tcode = ATTACHMENT_TYPE_CODE.get(entry["attachment_type"], 3)
+			link_display_name = entry["file_name"]
+			ln_idx = _intern_link_name(link_display_name) if link_display_name != compact_files[f_idx]["fn"] else -1
+
+			tcode = ATTACHMENT_TYPE_CODE.get(entry["attachment_type"], 4)
 			up_date_obj = _to_user_date(up_at, sys_tz=sys_tz, user_tz=user_tz) if up_at else None
 			up_date_iso = up_date_obj.isoformat() if up_date_obj else ""
+			is_shared = 1 if cint(entry.get("is_shared")) else 0
 
 			pair = (f_idx, tcode)
 			existing_link = op_link_map.get(pair)
-			if existing_link is None or (up_at and up_at > existing_link[4]):
-				op_link_map[pair] = [f_idx, op_idx, tcode, up_date_iso, up_at, up_by_idx]
+			if existing_link is None:
+				op_link_map[pair] = [f_idx, op_idx, tcode, up_date_iso, up_at, up_by_idx, is_shared, ln_idx]
+			else:
+				merged_shared = 1 if (existing_link[6] or is_shared) else 0
+				if is_shared and ln_idx >= 0:
+					merged_ln_idx = ln_idx
+				elif existing_link[6] and existing_link[7] >= 0:
+					merged_ln_idx = existing_link[7]
+				else:
+					merged_ln_idx = ln_idx if ln_idx >= 0 else existing_link[7]
+
+				if up_at and up_at > existing_link[4]:
+					op_link_map[pair] = [f_idx, op_idx, tcode, up_date_iso, up_at, up_by_idx, merged_shared, merged_ln_idx]
+				else:
+					existing_link[6] = merged_shared
+					existing_link[7] = merged_ln_idx
 
 		# Append links for this op_idx (preserving strict op_idx ASC order!)
 		for link in op_link_map.values():
@@ -1028,6 +1158,7 @@ def _build_relational_snapshot_payload(
 	return {
 		"facets": {k: sorted(v) for k, v in facet_sets.items()},
 		"users": users_list,
+		"link_names": link_names_list,
 		"operations": compact_ops,
 		"files": compact_files,
 		"links": links,
@@ -1068,7 +1199,7 @@ def get_attachments_snapshot(
 	ver = cstr(cache.get_value(SNAPSHOT_CACHE_VERSION_KEY) or "1")
 	fingerprint = _compute_snapshot_fingerprint(allowed_years)
 	raw_key = f"{ver}|{fingerprint}|{','.join(sorted(allowed_years))}|{tz_label}|{lang}"
-	cache_key = f"archive:swift_att_snap:v1:{hashlib.sha1(raw_key.encode('utf-8')).hexdigest()}"
+	cache_key = f"archive:swift_att_snap:v5:{hashlib.sha1(raw_key.encode('utf-8')).hexdigest()}"
 
 	payload = None if cint(force_refresh) else cache.get_value(cache_key)
 	cache_hit = payload is not None
@@ -1416,8 +1547,75 @@ def get_attachments_report(
 	}
 
 
+def _resolve_shared_document_display_name(
+	norm_url: str,
+	matched_op: dict[str, Any] | None = None,
+	allowed_years: list[str] | None = None,
+) -> str:
+	if not norm_url:
+		return ""
+	if matched_op and matched_op.get("name"):
+		op_group = cstr(
+			frappe.db.get_value("Archive Operation", matched_op["name"], "operation_group")
+		).strip()
+		if op_group:
+			doc_fn = cstr(
+				frappe.db.get_value(
+					"Archive Operation Document",
+					{"operation_group": op_group, "file": norm_url},
+					"file_name",
+				)
+			).strip()
+			if doc_fn:
+				return doc_fn
+	years = allowed_years if allowed_years is not None else get_allowed_fiscal_years("view", only_open=False)
+	if years:
+		rows = frappe.db.sql(
+			"""
+			SELECT doc.file_name
+			FROM `tabArchive Operation Document` doc
+			INNER JOIN `tabArchive Operation` op ON op.operation_group = doc.operation_group
+			WHERE doc.file = %(url)s
+			  AND op.fiscal_year IN %(years)s
+			  AND IFNULL(doc.file_name, '') != ''
+			ORDER BY doc.modified DESC
+			LIMIT 1
+			""",
+			{"url": norm_url, "years": tuple(years)},
+		)
+		if rows and rows[0][0]:
+			return cstr(rows[0][0]).strip()
+	return ""
+
+
+def _filename_already_has_operation_prefix(
+	base_name: str,
+	primary_op: dict[str, Any] | None,
+) -> bool:
+	clean_name = cstr(base_name or "").strip()
+	if not clean_name:
+		return False
+	if re.match(r"^(?:19|20)\d{2}-[^/\\]+-(?:فاتورة(?:_جديدة)?|إشعار_سابق)(?:-\d+)?(?:\.[^.]+)?$", clean_name):
+		return True
+	if re.match(r"^(?:19|20)\d{2}-محضورة-\d+-", clean_name):
+		return True
+	fy = cstr((primary_op or {}).get("fiscal_year") or "").strip()
+	op_no = cstr((primary_op or {}).get("operation_no") or "").strip()
+	safe_op_no = re.sub(r'[\\/:*?"<>|\s]+', "-", op_no).strip("-") if op_no else ""
+	if fy:
+		if safe_op_no and clean_name.lower().startswith(f"{fy}-{safe_op_no}-".lower()):
+			return True
+		if clean_name.startswith(f"{fy}-محضورة-"):
+			return True
+	return False
+
+
 @frappe.whitelist(methods=["GET"])
-def serve_attachment(file_url: str = "", mode: str = "preview") -> Response:
+def serve_attachment(
+	file_url: str = "",
+	mode: str = "preview",
+	operation_name: str = "",
+) -> Response:
 	"""
 	Securely serves an authorized SWIFT attachment for inline preview or direct download.
 	Enforces strict role sub-permissions + fiscal year view scope + disk path containment.
@@ -1431,7 +1629,9 @@ def serve_attachment(file_url: str = "", mode: str = "preview") -> Response:
 		disposition_type = "inline"
 
 	norm_url = _normalize_file_url(file_url)
-	authorized, _matched_op = _is_file_url_authorized_for_user(norm_url)
+	authorized, matched_op = _is_file_url_authorized_for_user(
+		norm_url, preferred_operation=operation_name
+	)
 	if not authorized:
 		frappe.throw(
 			_("ليست لديك صلاحية الوصول إلى هذا المرفق أو أنه غير مرتبط بسنة مالية مسموحة."),
@@ -1442,8 +1642,20 @@ def serve_attachment(file_url: str = "", mode: str = "preview") -> Response:
 	if not physical_path:
 		frappe.throw(_("الملف المطلوب غير موجود على الخادم."), frappe.DoesNotExistError)
 
+	child_fn = ""
+	if matched_op and matched_op.get("name"):
+		child_fn = cstr(
+			frappe.db.get_value(
+				"Archive Operation Attachment",
+				{"parent": matched_op["name"], "parenttype": "Archive Operation", "file": norm_url},
+				"file_name",
+			)
+		).strip()
+
 	file_name = (
-		frappe.db.get_value("File", {"file_url": norm_url}, "file_name")
+		_resolve_shared_document_display_name(norm_url, matched_op=matched_op)
+		or child_fn
+		or frappe.db.get_value("File", {"file_url": norm_url}, "file_name")
 		or os.path.basename(physical_path)
 	)
 	ext_from_path = os.path.splitext(physical_path)[1].lstrip(".").lower()
@@ -1486,8 +1698,7 @@ def download_attachments_zip(items: str | list[dict[str, Any]] | None = None) ->
 	if not isinstance(parsed_items, list) or not parsed_items:
 		frappe.throw(_("يرجى تحديد مرفق واحد على الأقل للتنزيل المضغوط."), frappe.ValidationError)
 
-	seen_urls: set[str] = set()
-	seen_paths: set[str] = set()
+	seen_path_entries: set[tuple[str, str]] = set()
 	resolved_entries: list[tuple[str, str]] = []  # (physical_path, archive_entry_name)
 	used_archive_names: set[str] = set()
 	total_bytes = 0
@@ -1497,18 +1708,21 @@ def download_attachments_zip(items: str | list[dict[str, Any]] | None = None) ->
 			file_url = _normalize_file_url(raw)
 			req_name = ""
 			req_prefix = ""
+			req_op_name = ""
 		elif isinstance(raw, dict):
 			file_url = _normalize_file_url(raw.get("file_url"))
 			req_name = cstr(raw.get("file_name") or "").strip()
 			req_prefix = cstr(raw.get("zip_prefix") or "").strip()
+			req_op_name = cstr(raw.get("operation_name") or "").strip()
 		else:
 			continue
 
-		if not file_url or file_url in seen_urls:
+		if not file_url:
 			continue
-		seen_urls.add(file_url)
 
-		authorized, primary_op = _is_file_url_authorized_for_user(file_url)
+		authorized, primary_op = _is_file_url_authorized_for_user(
+			file_url, preferred_operation=req_op_name
+		)
 		if not authorized:
 			frappe.throw(
 				_("أحد المرفقات المحددة غير مصرح لك بالوصول إليه."),
@@ -1516,9 +1730,25 @@ def download_attachments_zip(items: str | list[dict[str, Any]] | None = None) ->
 			)
 
 		physical_path = _resolve_physical_file_path(file_url)
-		if not physical_path or physical_path in seen_paths:
+		if not physical_path:
 			continue
-		seen_paths.add(physical_path)
+
+		prefix = re.sub(r'[\\/:*?"<>|\s]+', "-", req_prefix or _build_operation_zip_prefix(primary_op)).strip("-")
+		base_name = _sanitize_zip_filename(
+			req_name
+			or _resolve_shared_document_display_name(file_url, matched_op=primary_op)
+			or frappe.db.get_value("File", {"file_url": file_url}, "file_name")
+			or os.path.basename(physical_path)
+		)
+		if _filename_already_has_operation_prefix(base_name, primary_op):
+			entry_name = base_name
+		else:
+			entry_name = f"{prefix}__{base_name}" if prefix else base_name
+
+		dedup_pair = (physical_path, entry_name.lower())
+		if dedup_pair in seen_path_entries:
+			continue
+		seen_path_entries.add(dedup_pair)
 
 		fsize = os.path.getsize(physical_path)
 		total_bytes += fsize
@@ -1527,14 +1757,6 @@ def download_attachments_zip(items: str | list[dict[str, Any]] | None = None) ->
 				_("إجمالي حجم الملفات المحددة يتجاوز الحد الأقصى المسموح للحزمة (1.5 جيجابايت). يرجى تقسيم التحديد إلى دفعتين."),
 				frappe.ValidationError,
 			)
-
-		prefix = re.sub(r'[\\/:*?"<>|\s]+', "-", req_prefix or _build_operation_zip_prefix(primary_op)).strip("-")
-		base_name = _sanitize_zip_filename(
-			req_name
-			or frappe.db.get_value("File", {"file_url": file_url}, "file_name")
-			or os.path.basename(physical_path)
-		)
-		entry_name = f"{prefix}__{base_name}" if prefix else base_name
 
 		# Guarantee unique entry names inside ZIP root
 		if entry_name.lower() in used_archive_names:

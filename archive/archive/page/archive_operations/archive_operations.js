@@ -1,3 +1,28 @@
+const ARCHIVE_OPS_MERGE_PAIRS = [
+	{
+		primary: "beneficiary_name",
+		secondary: "beneficiary_account",
+		merged_label: "المستفيد وحسابه",
+		split_label: "اسم المستفيد",
+	},
+	{
+		primary: "beneficiary_bank",
+		secondary: "swift_code",
+		merged_label: "بنك المستفيد ورمز SWIFT",
+		split_label: "اسم بنك المستفيد",
+	},
+	{
+		primary: "sender_name",
+		secondary: "sender_account",
+		merged_label: "المرسل وحسابه",
+		split_label: "اسم المرسل",
+	},
+];
+
+const ARCHIVE_OPS_MERGED_SECONDARY_FIELDS = new Set(
+	ARCHIVE_OPS_MERGE_PAIRS.map((p) => p.secondary)
+);
+
 frappe.pages["archive-operations"].on_page_load = function (wrapper) {
 	frappe.archive_operations = new ArchiveOperationsPage(wrapper);
 };
@@ -67,8 +92,11 @@ class ArchiveOperationsPage {
         this._visible_column_count = 26;
         this._virtual_table = null;
         
+        this.column_layout =
+            this.load_column_layout();
+
         this.hidden_columns =
-            this.load_hidden_columns();
+            this.load_hidden_columns(this.column_layout);
 
 
         this.make_page();
@@ -362,28 +390,101 @@ class ArchiveOperationsPage {
 
         await this.load_operations();
     }
-    get_column_visibility_storage_key() {
+    get_column_layout_storage_key() {
         const user = String(
             frappe.session?.user
             || "Guest"
         ).trim();
 
         return (
-            "archive.operations.hidden_columns.v1:"
+            "archive.operations.column_layout.v1:"
             + user
         );
     }
 
+    load_column_layout() {
+        try {
+            const raw = window.localStorage.getItem(
+                this.get_column_layout_storage_key()
+            );
+            return raw === "split" ? "split" : "merged";
+        } catch (_) {
+            return "merged";
+        }
+    }
 
-    load_hidden_columns() {
+    save_column_layout() {
+        try {
+            window.localStorage.setItem(
+                this.get_column_layout_storage_key(),
+                this.column_layout === "split" ? "split" : "merged"
+            );
+        } catch (error) {
+            console.warn(
+                "Could not save Archive Operations column layout:",
+                error
+            );
+        }
+    }
+
+    is_merged_columns() {
+        return this.column_layout !== "split";
+    }
+
+    get_column_visibility_storage_key(layout = this.column_layout) {
+        const user = String(
+            frappe.session?.user
+            || "Guest"
+        ).trim();
+
+        return layout === "split"
+            ? "archive.operations.hidden_columns.v1:" + user
+            : "archive.operations.hidden_columns_merged.v1:" + user;
+    }
+
+    load_hidden_columns(layout = this.column_layout, fallback_prev_hidden = null) {
         try {
             const raw =
                 window.localStorage.getItem(
-                    this
-                        .get_column_visibility_storage_key()
+                    this.get_column_visibility_storage_key(layout)
                 );
 
             if (!raw) {
+                if (layout === "split" && fallback_prev_hidden instanceof Set) {
+                    const seeded = new Set(fallback_prev_hidden);
+                    for (const pair of ARCHIVE_OPS_MERGE_PAIRS) {
+                        if (fallback_prev_hidden.has(pair.primary)) {
+                            seeded.add(pair.secondary);
+                        } else {
+                            seeded.delete(pair.secondary);
+                        }
+                    }
+                    return seeded;
+                }
+                if (layout !== "split") {
+                    if (fallback_prev_hidden instanceof Set) {
+                        const seeded = new Set();
+                        for (const f of fallback_prev_hidden) {
+                            if (!ARCHIVE_OPS_MERGED_SECONDARY_FIELDS.has(f)) {
+                                seeded.add(f);
+                            }
+                        }
+                        return seeded;
+                    }
+                    const legacy_raw = window.localStorage.getItem(
+                        this.get_column_visibility_storage_key("split")
+                    );
+                    if (legacy_raw) {
+                        const legacy_parsed = JSON.parse(legacy_raw);
+                        if (Array.isArray(legacy_parsed)) {
+                            return new Set(
+                                legacy_parsed
+                                    .map((field) => String(field || "").trim())
+                                    .filter((field) => field && !ARCHIVE_OPS_MERGED_SECONDARY_FIELDS.has(field))
+                            );
+                        }
+                    }
+                }
                 return new Set();
             }
 
@@ -404,7 +505,7 @@ class ArchiveOperationsPage {
                                 field || ""
                             ).trim()
                     )
-                    .filter(Boolean)
+                    .filter((field) => field && (layout === "split" || !ARCHIVE_OPS_MERGED_SECONDARY_FIELDS.has(field)))
             );
 
         } catch (error) {
@@ -417,13 +518,10 @@ class ArchiveOperationsPage {
         }
     }
 
-
     save_hidden_columns() {
         try {
             window.localStorage.setItem(
-                this
-                    .get_column_visibility_storage_key(),
-
+                this.get_column_visibility_storage_key(this.column_layout),
                 JSON.stringify(
                     Array.from(
                         this.hidden_columns
@@ -438,6 +536,64 @@ class ArchiveOperationsPage {
                 error
             );
         }
+    }
+
+    sync_column_layout_headers() {
+        const $table = $(this.wrapper).find(".archive-operations-table");
+        if (!$table.length) {
+            return;
+        }
+        const is_merged = this.is_merged_columns();
+        $table.toggleClass("is-columns-merged", is_merged);
+
+        for (const pair of ARCHIVE_OPS_MERGE_PAIRS) {
+            const $th = $table.find(`thead th[data-sort-field="${pair.primary}"]`);
+            if (!$th.length) continue;
+            const $indicator = $th.find(".generic-sort-indicator").detach();
+            const label = is_merged ? pair.merged_label : pair.split_label;
+            $th.empty().append(document.createTextNode(label + " "));
+            if ($indicator.length) {
+                $th.append($indicator);
+            } else {
+                $th.append('<span class="generic-sort-indicator"></span>');
+            }
+        }
+
+        this._column_defs_cache = null;
+        this.update_sort_indicators();
+    }
+
+    set_column_layout(layout) {
+        const next = layout === "split" ? "split" : "merged";
+        if (this.column_layout === next) {
+            return;
+        }
+        const prev_hidden = new Set(this.hidden_columns || []);
+        this.save_hidden_columns();
+        this.column_layout = next;
+        this.save_column_layout();
+        this.hidden_columns = this.load_hidden_columns(next, prev_hidden);
+        this.save_hidden_columns();
+
+        this.sync_column_layout_headers();
+        this.apply_column_visibility();
+
+        if (Array.isArray(this.operations) && this.operations.length) {
+            this.render_operations(this.operations, { preserve_scroll: true });
+        }
+
+        const $menu = $(this.wrapper).find('[data-role="columns-menu"]');
+        if ($menu.length && !$menu.prop("hidden")) {
+            $menu.html(this.render_columns_menu_html());
+        }
+    }
+
+    get_active_column_definitions() {
+        const all = this.get_operation_column_definitions();
+        if (!this.is_merged_columns()) {
+            return all;
+        }
+        return all.filter((col) => !ARCHIVE_OPS_MERGED_SECONDARY_FIELDS.has(col.field));
     }
 
 
@@ -504,7 +660,7 @@ class ArchiveOperationsPage {
     update_column_visibility_button() {
         const columns =
             this
-                .get_operation_column_definitions();
+                .get_active_column_definitions();
 
         const valid_fields =
             new Set(
@@ -562,6 +718,10 @@ class ArchiveOperationsPage {
                 .text("")
                 .hide();
         }
+
+        $button
+            .find('[data-role="col-layout-badge"]')
+            .toggle(!this.is_merged_columns());
     }
 
 
@@ -663,9 +823,14 @@ class ArchiveOperationsPage {
             return;
         }
 
+        const is_merged = this.is_merged_columns();
+        const active_columns = is_merged
+            ? columns.filter((col) => !ARCHIVE_OPS_MERGED_SECONDARY_FIELDS.has(col.field))
+            : columns;
+
         const valid_fields =
             new Set(
-                columns.map(
+                active_columns.map(
                     (column) =>
                         column.field
                 )
@@ -687,10 +852,10 @@ class ArchiveOperationsPage {
 
         if (
             hidden.size
-            >= columns.length
+            >= active_columns.length
         ) {
             hidden.delete(
-                columns[0].field
+                active_columns[0].field
             );
         }
 
@@ -715,7 +880,9 @@ class ArchiveOperationsPage {
         const hidden_rules = [];
 
         for (const column of columns) {
-            const is_hidden = hidden.has(column.field);
+            const is_merged_hidden =
+                is_merged && ARCHIVE_OPS_MERGED_SECONDARY_FIELDS.has(column.field);
+            const is_hidden = is_merged_hidden || hidden.has(column.field);
 
             if (!is_hidden) {
                 visible_count += 1;
@@ -732,7 +899,7 @@ class ArchiveOperationsPage {
             }
         }
 
-        this._visible_column_count = visible_count || columns.length;
+        this._visible_column_count = visible_count || active_columns.length;
         this._first_visible_column_index = first_visible_index;
 
         let style_el = this.wrapper.querySelector('style[data-role="archive-ops-column-styles"]');
@@ -777,11 +944,29 @@ class ArchiveOperationsPage {
 
 
     render_columns_menu_html() {
+        const is_merged = this.is_merged_columns();
         const columns =
             this
-                .get_operation_column_definitions();
+                .get_active_column_definitions();
 
         return `
+            <div class="ao-col-layout-box">
+                <div class="ao-col-layout-title">نمط عرض الأعمدة</div>
+                <div class="ao-col-layout-switch" role="group">
+                    <button
+                        type="button"
+                        class="ao-col-layout-btn ${is_merged ? "is-active" : ""}"
+                        data-role="col-layout-btn"
+                        data-layout="merged"
+                    >مدمجة</button>
+                    <button
+                        type="button"
+                        class="ao-col-layout-btn ${!is_merged ? "is-active" : ""}"
+                        data-role="col-layout-btn"
+                        data-layout="split"
+                    >منفصلة</button>
+                </div>
+            </div>
             <div class="ac-columns-menu-header">إظهار / إخفاء الأعمدة</div>
             <div class="ac-columns-menu-list">
                 ${columns
@@ -2117,6 +2302,11 @@ class ArchiveOperationsPage {
                             <span class="ac-tb-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2.2"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/></svg></span>
                             <span class="ac-tb-label">الأعمدة</span>
                             <span
+                                class="ao-col-mode-badge"
+                                data-role="col-layout-badge"
+                                style="${this.is_merged_columns() ? "display: none;" : ""}"
+                            >منفصلة</span>
+                            <span
                                 class="archive-hidden-columns-count"
                                 style="display: none;"
                             ></span>
@@ -2557,6 +2747,7 @@ class ArchiveOperationsPage {
 		`);
 
 		this.bind_events();
+        this.sync_column_layout_headers();
         this.apply_column_visibility();
         this.update_sort_indicators();
 
@@ -3078,6 +3269,16 @@ class ArchiveOperationsPage {
             if (result.sender_account_validation) {
                 this.sender_account_validation =
                     result.sender_account_validation;
+            }
+
+            if (result.shared_document_limits) {
+                this.shared_document_limits =
+                    result.shared_document_limits;
+            }
+
+            if (result.capabilities && typeof result.capabilities.can_manage_attachments === "boolean") {
+                this.can_manage_attachments =
+                    result.capabilities.can_manage_attachments;
             }
 
             if (result.fiscal_context) {
@@ -3746,6 +3947,10 @@ class ArchiveOperationsPage {
                 === operation.name
                     ? "is-selected"
                     : "";
+        const is_merged = this.is_merged_columns();
+        const ben_account = String(operation.beneficiary_account || "").trim();
+        const swift_code = String(operation.swift_code || "").trim();
+        const sender_account = String(operation.sender_account || "").trim();
 
         return `
             <tr
@@ -3815,10 +4020,15 @@ class ArchiveOperationsPage {
 
 
                 <!-- اسم المستفيد -->
-                <td class="archive-beneficiary-name">
-                    ${this.escape_value(
-                        operation.beneficiary_name
-                    )}
+                <td class="archive-beneficiary-name ${is_merged ? "is-merged-cell" : ""}">
+                    ${
+                        is_merged
+                            ? `
+                                <div class="ao-merged-primary" title="${this.escape_value(operation.beneficiary_name)}"><span dir="auto">${this.escape_value(operation.beneficiary_name)}</span></div>
+                                ${ben_account ? `<div class="ao-merged-sub" title="${this.escape_value(ben_account)}"><span class="ao-ltr">${this.escape_value(ben_account)}</span></div>` : ""}
+                              `
+                            : this.escape_value(operation.beneficiary_name)
+                    }
                 </td>
 
 
@@ -3831,10 +4041,15 @@ class ArchiveOperationsPage {
 
 
                 <!-- بنك المستفيد -->
-                <td>
-                    ${this.escape_value(
-                        operation.beneficiary_bank
-                    )}
+                <td class="${is_merged ? "is-merged-cell" : ""}">
+                    ${
+                        is_merged
+                            ? `
+                                <div class="ao-merged-primary" title="${this.escape_value(operation.beneficiary_bank)}"><span dir="auto">${this.escape_value(operation.beneficiary_bank)}</span></div>
+                                ${swift_code ? `<div class="ao-merged-sub" title="${this.escape_value(swift_code)}"><span class="ao-ltr ao-merged-swift">${this.escape_value(swift_code)}</span></div>` : ""}
+                              `
+                            : this.escape_value(operation.beneficiary_bank)
+                    }
                 </td>
 
 
@@ -3855,10 +4070,15 @@ class ArchiveOperationsPage {
 
 
                 <!-- اسم المرسل -->
-                <td>
-                    ${this.escape_value(
-                        operation.sender_name
-                    )}
+                <td class="${is_merged ? "is-merged-cell" : ""}">
+                    ${
+                        is_merged
+                            ? `
+                                <div class="ao-merged-primary" title="${this.escape_value(operation.sender_name)}"><span dir="auto">${this.escape_value(operation.sender_name)}</span></div>
+                                ${sender_account ? `<div class="ao-merged-sub" title="${this.escape_value(sender_account)}"><span class="ao-ltr">${this.escape_value(sender_account)}</span></div>` : ""}
+                              `
+                            : this.escape_value(operation.sender_name)
+                    }
                 </td>
 
 
@@ -4574,16 +4794,29 @@ class ArchiveOperationsPage {
                 }
             );
 
-        $wrapper
-            .find(
-                '[data-role="columns-menu"]'
-            )
-            .on(
-                "click",
-                (event) => {
-                    event.stopPropagation();
+        const $columns_menu = $wrapper.find('[data-role="columns-menu"]');
+
+        $columns_menu.on(
+            "click",
+            '[data-role="col-layout-btn"]',
+            (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                const layout = String(
+                    $(event.currentTarget).attr("data-layout") || ""
+                ).trim();
+                if (layout) {
+                    this.set_column_layout(layout);
                 }
-            );
+            }
+        );
+
+        $columns_menu.on(
+            "click",
+            (event) => {
+                event.stopPropagation();
+            }
+        );
 
         $wrapper
             .on(
@@ -4608,7 +4841,7 @@ class ArchiveOperationsPage {
                         );
                     } else {
                         const columns =
-                            this.get_operation_column_definitions();
+                            this.get_active_column_definitions();
                         const visible_remaining =
                             columns.filter(
                                 (c) =>
@@ -4983,6 +5216,10 @@ class ArchiveOperationsPage {
                             this.bank_transfer_rate_bounds,
                         sender_account_validation:
                             this.sender_account_validation,
+                        shared_document_limits:
+                            this.shared_document_limits,
+                        can_manage_attachments:
+                            this.can_manage_attachments,
                     });
 
                 dialog.show();

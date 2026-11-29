@@ -30,7 +30,7 @@
       "fieldname": "event_type",
       "fieldtype": "Select",
       "label": "نوع الحدث",
-      "options": "created\ndata_extracted\nmanual_edit\nstatus_change\nattachment_added\nattachment_deleted\nfinal_swift_added\nfinal_swift_deleted\nattachment_downloaded\nattachment_viewed\nincomplete_invoice_registered\nincomplete_invoice_completed",
+      "options": "created\ndata_extracted\nmanual_edit\nstatus_change\nattachment_added\nattachment_deleted\nattachment_reclassified\nfinal_swift_added\nfinal_swift_deleted\nattachment_downloaded\nattachment_viewed\nincomplete_invoice_registered\nincomplete_invoice_completed",
       "read_only": 1,
       "reqd": 1,
       "search_index": 1
@@ -87,7 +87,7 @@
   ],
   "index_web_pages_for_search": 0,
   "links": [],
-  "modified": "2026-09-10 00:00:00.000000",
+  "modified": "2026-11-27 20:55:00.000000",
   "modified_by": "Administrator",
   "module": "Archive",
   "name": "Archive Operation Log",

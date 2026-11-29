@@ -636,8 +636,8 @@
 .archive-operation-identity-layout {
 	display: grid;
 	grid-template-columns:
-		minmax(300px, 0.8fr)
-		minmax(440px, 1.2fr);
+		minmax(280px, 0.72fr)
+		minmax(500px, 1.38fr);
 	gap: 18px;
 	align-items: start;
 }
@@ -749,6 +749,309 @@
 	color: #9a3412;
 	background: #ffedd5;
 	border-color: #fdba74;
+}
+
+.archive-existing-badge.archive-pending-move-badge {
+	color: #92400e;
+	background: #fef3c7;
+	border-color: #fcd34d;
+}
+
+.archive-existing-badge.archive-pending-new-badge {
+	color: #1d4ed8;
+	background: #eff6ff;
+	border-color: #bfdbfe;
+}
+
+/* ==========================================
+   Two-Bucket Shared Documents (Row-Based, Matching Final Swift)
+   ========================================== */
+
+.archive-doc-buckets-grid {
+	display: grid;
+	grid-template-columns: 1fr;
+	gap: 12px;
+	align-items: start;
+}
+
+.archive-doc-bucket {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 12px 14px;
+	border-radius: var(--archive-radius-lg, 10px);
+	background: var(--archive-color-bg-surface, #ffffff);
+	border: 1px solid var(--archive-color-border-subtle, #e2e8f0);
+	border-right-width: 3px;
+	transition:
+		border-color 0.16s ease,
+		background-color 0.16s ease,
+		box-shadow 0.16s ease;
+	min-width: 0;
+}
+
+.archive-doc-bucket--invoice {
+	border-right-color: #2563eb;
+}
+
+.archive-doc-bucket--previous_notice {
+	border-right-color: #64748b;
+}
+
+.archive-doc-bucket.is-drag-over-internal {
+	border-color: #2563eb;
+	border-style: dashed;
+	background: #eff6ff;
+	box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+}
+
+.archive-doc-bucket.is-drag-over-files {
+	border-color: #0ea5e9;
+	background: #f0f9ff;
+	box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.12);
+}
+
+.archive-doc-bucket-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+}
+
+.archive-doc-bucket-title-wrap {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+
+.archive-doc-bucket-icon {
+	flex: 0 0 auto;
+	width: 26px;
+	height: 26px;
+	border-radius: 7px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	font-size: 13px;
+}
+
+.archive-doc-bucket--invoice .archive-doc-bucket-icon {
+	background: #eff6ff;
+	color: #1d4ed8;
+	border: 1px solid #bfdbfe;
+}
+
+.archive-doc-bucket--previous_notice .archive-doc-bucket-icon {
+	background: #f1f5f9;
+	color: #475569;
+	border: 1px solid #cbd5e1;
+}
+
+.archive-doc-bucket-title {
+	font-size: 13px;
+	font-weight: 700;
+	color: var(--archive-color-text-heading, #0f172a);
+	line-height: 1.25;
+}
+
+.archive-doc-bucket-subtitle {
+	font-size: 11px;
+	color: var(--archive-color-text-muted, #64748b);
+	line-height: 1.25;
+}
+
+.archive-doc-bucket-counter {
+	flex: 0 0 auto;
+	padding: 2px 10px;
+	border-radius: 999px;
+	font-size: 11.5px;
+	font-weight: 700;
+	font-variant-numeric: tabular-nums;
+	background: #f8fafc;
+	border: 1px solid #e2e8f0;
+	color: #334155;
+}
+
+.archive-doc-bucket-counter.is-over-limit {
+	background: #fef2f2;
+	border-color: #fecaca;
+	color: #b91c1c;
+}
+
+.archive-doc-bucket-drop-hint {
+	display: none;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	padding: 8px 12px;
+	border-radius: 8px;
+	background: rgba(37, 99, 235, 0.1);
+	color: #1d4ed8;
+	font-size: 12px;
+	font-weight: 700;
+	text-align: center;
+	pointer-events: none;
+}
+
+.archive-doc-bucket.is-drag-over-internal .archive-doc-bucket-drop-hint {
+	display: flex;
+}
+
+.archive-doc-bucket .archive-shared-documents-dropzone {
+	min-height: 52px;
+	padding: 8px 14px;
+	gap: 10px;
+	border-radius: 8px;
+}
+
+.archive-doc-bucket .archive-upload-icon {
+	width: 30px;
+	height: 30px;
+	font-size: 16px;
+}
+
+.archive-doc-bucket .archive-upload-title {
+	font-size: 12.5px;
+}
+
+.archive-doc-bucket .archive-upload-help {
+	font-size: 11px;
+}
+
+.archive-doc-bucket-list {
+	display: grid;
+	gap: 8px;
+}
+
+.archive-doc-bucket-empty {
+	padding: 10px 12px;
+	border-radius: 8px;
+	border: 1px dashed #e2e8f0;
+	background: #f8fafc;
+	color: #94a3b8;
+	font-size: 12px;
+	text-align: center;
+}
+
+.archive-attachment-item.archive-doc-card {
+	min-width: 0;
+	gap: 12px;
+	transition:
+		border-color 0.15s ease,
+		box-shadow 0.15s ease,
+		opacity 0.15s ease,
+		background-color 0.15s ease;
+}
+
+.archive-attachment-item.archive-doc-card .archive-file-info {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.archive-attachment-item.archive-doc-card .archive-file-info > div:last-child {
+	min-width: 0;
+	flex: 1 1 auto;
+}
+
+.archive-attachment-item.archive-doc-card .archive-file-name {
+	max-width: 100%;
+}
+
+.archive-attachment-item.archive-doc-card .archive-attachment-actions {
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 6px;
+}
+
+.archive-doc-card.is-draggable {
+	cursor: grab;
+}
+
+.archive-doc-card.is-draggable:hover {
+	border-color: #cbd5e1;
+	box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06);
+}
+
+.archive-doc-card.is-dragging-card {
+	opacity: 0.48;
+	border-style: dashed;
+	border-color: #2563eb;
+	cursor: grabbing;
+}
+
+.archive-doc-card.is-pending-reclassify {
+	border-color: #f59e0b;
+	background: #fffbeb;
+}
+
+.archive-doc-card.is-pending-delete {
+	border-color: #fca5a5;
+	background: #fef2f2;
+	opacity: 0.85;
+}
+
+.archive-doc-drag-handle {
+	flex: 0 0 auto;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 16px;
+	height: 36px;
+	color: #94a3b8;
+	font-size: 14px;
+	line-height: 1;
+	user-select: none;
+	cursor: grab;
+}
+
+.archive-doc-card.is-draggable:hover .archive-doc-drag-handle {
+	color: #475569;
+}
+
+.archive-doc-quick-move-btn {
+	color: #1d4ed8 !important;
+	background: #eff6ff !important;
+	border-color: #bfdbfe !important;
+	font-weight: 600;
+}
+
+.archive-doc-quick-move-btn:hover {
+	background: #dbeafe !important;
+	border-color: #93c5fd !important;
+}
+
+.archive-doc-undo-move-btn {
+	color: #92400e !important;
+	background: #fef3c7 !important;
+	border-color: #fcd34d !important;
+	font-weight: 600;
+}
+
+.archive-doc-undo-move-btn:hover {
+	background: #fde68a !important;
+}
+
+.archive-final-swift-strip {
+	margin-top: 12px;
+	padding-top: 10px;
+	border-top: 1px solid #e2e8f0;
+}
+
+.archive-final-swift-strip-title {
+	font-size: 12px;
+	font-weight: 700;
+	color: #0369a1;
+	margin-bottom: 8px;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.archive-final-swift-strip-list {
+	display: grid;
+	gap: 8px;
 }
 
 .archive-operation-context-info {

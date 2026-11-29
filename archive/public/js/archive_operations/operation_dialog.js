@@ -16,6 +16,11 @@ archive.ui.OperationDialog = class OperationDialog {
 		this.extraction_file = null;
 		this.existing_shared_documents = [];
 		this.pending_shared_files = [];
+		this.reclassified_shared_document_roles = new Map();
+		this._dragging_shared_item = null;
+		this.can_manage_attachments = Boolean(
+			this.options.can_manage_attachments
+		);
 		this.operation_group_context = null;
 		this.operation_number_context_key = null;
 		
@@ -31,7 +36,14 @@ archive.ui.OperationDialog = class OperationDialog {
 		this.current_fiscal_year = "";
 		this.request_date_locked_by_group = false;
 
-		this.shared_documents_limit = 10;
+		this.invoice_documents_limit = Number(
+			this.options.shared_document_limits?.invoice || 10
+		);
+		this.previous_notice_documents_limit = Number(
+			this.options.shared_document_limits?.previous_notice || 10
+		);
+		this.shared_documents_limit =
+			this.invoice_documents_limit + this.previous_notice_documents_limit;
 		this.controls = {};
 
 		this.customer_rate_manual_value =
@@ -52,11 +64,236 @@ archive.ui.OperationDialog = class OperationDialog {
 	}
 
 	shared_file_key(file) {
+		const raw = file && file.file ? file.file : file;
+		if (!raw) {
+			return "";
+		}
 		return [
-			file.name,
-			file.size,
-			file.lastModified,
+			raw.name,
+			raw.size,
+			raw.lastModified,
 		].join("::");
+	}
+
+	normalize_shared_doc_role(role, is_new_invoice = false) {
+		const clean = String(role || "").trim().toLowerCase();
+		if (clean === "invoice") {
+			return "invoice";
+		}
+		if (clean === "previous_notice") {
+			return "previous_notice";
+		}
+		return is_new_invoice ? "invoice" : "previous_notice";
+	}
+
+	get_shared_doc_role_label(role) {
+		return role === "invoice"
+			? "فاتورة العملية"
+			: "إشعار سابق للعملية";
+	}
+
+	get_bucket_limit(role) {
+		return role === "invoice"
+			? Number(this.invoice_documents_limit || 10)
+			: Number(this.previous_notice_documents_limit || 10);
+	}
+
+	get_saved_doc_original_role(doc) {
+		return this.normalize_shared_doc_role(
+			doc?.document_role,
+			Boolean(doc?.is_new_invoice)
+		);
+	}
+
+	get_saved_doc_effective_role(doc) {
+		const orig = this.get_saved_doc_original_role(doc);
+		if (
+			doc?.name
+			&& this.reclassified_shared_document_roles?.has(doc.name)
+		) {
+			return this.reclassified_shared_document_roles.get(doc.name);
+		}
+		return orig;
+	}
+
+	get_bucket_effective_count(role) {
+		let count = 0;
+		for (const doc of this.existing_shared_documents || []) {
+			if (this.get_saved_doc_effective_role(doc) === role) {
+				count += 1;
+			}
+		}
+		for (const entry of this.pending_shared_files || []) {
+			if (this.normalize_shared_doc_role(entry?.document_role) === role) {
+				count += 1;
+			}
+		}
+		return count;
+	}
+
+	get_reclassify_shared_documents_payload() {
+		const payload = [];
+		if (!this.reclassified_shared_document_roles?.size) {
+			return payload;
+		}
+		const docs_by_name = new Map(
+			(this.existing_shared_documents || []).map((d) => [d.name, d])
+		);
+		for (const [doc_name, target_role] of this.reclassified_shared_document_roles.entries()) {
+			const doc = docs_by_name.get(doc_name);
+			if (!doc) {
+				continue;
+			}
+			if (this.get_saved_doc_original_role(doc) === target_role) {
+				continue;
+			}
+			payload.push({
+				name: doc_name,
+				document_role: target_role,
+			});
+		}
+		return payload;
+	}
+
+	render_shared_bucket_shell_html(role, title, subtitle) {
+		const limit = this.get_bucket_limit(role);
+		const icon_svg =
+			role === "invoice"
+				? `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>`
+				: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>`;
+		const safe_title = frappe.utils.escape_html(title);
+		const safe_subtitle = frappe.utils.escape_html(subtitle);
+		return `
+			<div
+				class="archive-doc-bucket archive-doc-bucket--${role}"
+				data-doc-role="${role}"
+			>
+				<div class="archive-doc-bucket-header">
+					<div class="archive-doc-bucket-title-wrap">
+						<span class="archive-doc-bucket-icon">${icon_svg}</span>
+						<div>
+							<div class="archive-doc-bucket-title">${safe_title}</div>
+							<div class="archive-doc-bucket-subtitle">${safe_subtitle}</div>
+						</div>
+					</div>
+					<div
+						class="archive-doc-bucket-counter"
+						data-role-counter="${role}"
+						dir="ltr"
+					>
+						0 / ${limit}
+					</div>
+				</div>
+
+				<div class="archive-doc-bucket-drop-hint">
+					⇄ أفلت هنا لنقل الملف إلى «${safe_title}»
+				</div>
+
+				<div
+					class="archive-shared-documents-dropzone"
+					data-doc-role="${role}"
+				>
+					<input
+						type="file"
+						class="archive-shared-documents-input"
+						data-doc-role="${role}"
+						accept="application/pdf,image/*,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.pdf,.doc,.docx,.xls,.xlsx"
+						multiple
+						hidden
+					>
+					<div class="archive-upload-icon">＋</div>
+					<div>
+						<div class="archive-upload-title">إضافة إلى ${safe_title}</div>
+						<div class="archive-upload-help">اسحب الملفات هنا أو اضغط للاختيار</div>
+					</div>
+				</div>
+
+				<div
+					class="archive-doc-bucket-list"
+					data-role-list="${role}"
+				></div>
+			</div>
+		`;
+	}
+
+	move_shared_item_to_role(item, target_role) {
+		if (!item) {
+			return;
+		}
+		const clean_target = this.normalize_shared_doc_role(target_role);
+
+		if (item.kind === "saved") {
+			if (!this.can_manage_attachments) {
+				frappe.show_alert({
+					message: __("ليس لديك صلاحية تغيير تصنيف المستندات المحفوظة مسبقاً."),
+					indicator: "red",
+				});
+				return;
+			}
+			const doc = (this.existing_shared_documents || []).find(
+				(d) => d.name === item.id
+			);
+			if (!doc) {
+				return;
+			}
+			const orig_role = this.get_saved_doc_original_role(doc);
+			const cur_role = this.get_saved_doc_effective_role(doc);
+			if (cur_role === clean_target) {
+				return;
+			}
+			if (clean_target === orig_role) {
+				this.reclassified_shared_document_roles.delete(doc.name);
+				this.render_shared_documents();
+				return;
+			}
+			const target_limit = this.get_bucket_limit(clean_target);
+			const target_count = this.get_bucket_effective_count(clean_target);
+			if (target_count + 1 > target_limit) {
+				frappe.show_alert({
+					message: __(
+						`لا يمكن نقل الملف إلى «${this.get_shared_doc_role_label(clean_target)}»؛ الحد الأقصى المسموح به هو ${target_limit}.`
+					),
+					indicator: "orange",
+				});
+				return;
+			}
+			this.reclassified_shared_document_roles.set(doc.name, clean_target);
+			this.render_shared_documents();
+			return;
+		}
+
+		if (item.kind === "pending") {
+			const idx = Number(item.id);
+			const entry = this.pending_shared_files?.[idx];
+			if (!entry) {
+				return;
+			}
+			const cur_role = this.normalize_shared_doc_role(entry.document_role);
+			if (cur_role === clean_target) {
+				return;
+			}
+			const target_limit = this.get_bucket_limit(clean_target);
+			const target_count = this.get_bucket_effective_count(clean_target);
+			if (target_count + 1 > target_limit) {
+				frappe.show_alert({
+					message: __(
+						`لا يمكن نقل الملف إلى «${this.get_shared_doc_role_label(clean_target)}»؛ الحد الأقصى المسموح به هو ${target_limit}.`
+					),
+					indicator: "orange",
+				});
+				return;
+			}
+			entry.document_role = clean_target;
+			this.render_shared_documents();
+		}
+	}
+
+	undo_saved_doc_reclassify(doc_name) {
+		if (!doc_name || !this.reclassified_shared_document_roles?.has(doc_name)) {
+			return;
+		}
+		this.reclassified_shared_document_roles.delete(doc_name);
+		this.render_shared_documents();
 	}
 
 	get_operation_number_input_value() {
@@ -127,6 +364,7 @@ archive.ui.OperationDialog = class OperationDialog {
 
 		this.existing_shared_documents =
 			[];
+		this.reclassified_shared_document_roles.clear();
 		const request_date =
 			this.controls.request_date;
 
@@ -195,34 +433,44 @@ archive.ui.OperationDialog = class OperationDialog {
 			-1;
 
 
+		if (result.invoice_documents_limit) {
+			this.invoice_documents_limit = Number(result.invoice_documents_limit);
+		}
+		if (result.previous_notice_documents_limit) {
+			this.previous_notice_documents_limit = Number(
+				result.previous_notice_documents_limit
+			);
+		}
+		if (typeof result.can_manage_attachments === "boolean") {
+			this.can_manage_attachments = result.can_manage_attachments;
+		}
+
 		this.shared_documents_limit =
 			Number(
 				result.max_documents
-				|| 10
+				|| (
+					this.invoice_documents_limit
+					+ this.previous_notice_documents_limit
+				)
 			);
 
 
 		// ========================================================
 		// مجرد كتابة الرقم
 		//
-		// لا تعني أن المستخدم اختار العملية الموجودة.
-		// لذلك لا نحمّل Context ولا المستندات هنا.
+		// إذا كان خيار «السماح بتكرار رقم العملية» مفعّلاً مسبقاً،
+		// نثبّت سياق المجموعة فوراً عند التطابق التام حتى تظهر
+		// مستندات الجزء الأول في الخانتين مباشرة.
 		// ========================================================
 
-		if (!commit_exact) {
-			if (
-				result.exact
-				&& Boolean(
-					Number(
-						this.controls.allow_duplicate_operation_no?.get_value()
-						|| 0
-					)
-				)
-			) {
-				this.operation_group_context = result.exact;
-				this.sync_incomplete_invoice_control_state();
-			}
+		const is_dup_checked = Boolean(
+			Number(
+				this.controls.allow_duplicate_operation_no?.get_value()
+				|| 0
+			)
+		);
 
+		if (!commit_exact && !(is_dup_checked && result.exact)) {
 			this.render_operation_number_suggestions();
 
 			return;
@@ -250,6 +498,7 @@ archive.ui.OperationDialog = class OperationDialog {
 
 			this.existing_shared_documents =
 				[];
+			this.reclassified_shared_document_roles.clear();
 			const request_date =
 				this.controls.request_date;
 
@@ -284,6 +533,7 @@ archive.ui.OperationDialog = class OperationDialog {
 		}
 
 
+		const prev_group = this.operation_group_context?.operation_group || null;
 		this.operation_group_context =
 			exact;
 
@@ -304,6 +554,9 @@ archive.ui.OperationDialog = class OperationDialog {
 			)
 				? exact.documents
 				: [];
+		if (prev_group !== exact.operation_group) {
+			this.reclassified_shared_document_roles.clear();
+		}
 		const request_date =
 			this.controls.request_date;
 
@@ -377,6 +630,7 @@ archive.ui.OperationDialog = class OperationDialog {
 
 			this.existing_shared_documents =
 				[];
+			this.reclassified_shared_document_roles.clear();
 
 			this.render_operation_number_suggestions();
 
@@ -562,10 +816,13 @@ archive.ui.OperationDialog = class OperationDialog {
 						!==
 						previous_value
 					) {
+						const had_existing_group = Boolean(
+							this.operation_group_context?.exists
+						);
 
 						this.reset_operation_number_context({
 							clear_pending:
-								true,
+								had_existing_group,
 						});
 
 
@@ -595,9 +852,17 @@ archive.ui.OperationDialog = class OperationDialog {
 					this.operation_number_lookup_timer =
 						setTimeout(
 							() => {
-
+								const is_dup = Boolean(
+									Number(
+										this.controls.allow_duplicate_operation_no?.get_value()
+										|| 0
+									)
+								);
 								this.fetch_operation_number_lookup(
-									value
+									value,
+									{
+										commit_exact: is_dup,
+									}
 								);
 
 							},
@@ -800,200 +1065,272 @@ archive.ui.OperationDialog = class OperationDialog {
 		);
 	}
 	render_shared_documents() {
-
-		const $list =
-			this.$body.find(
-				".archive-shared-documents-list"
-			);
-
-
-		const existing_count =
-			this.existing_shared_documents.length;
-
-
-		const pending_count =
-			this.pending_shared_files.length;
-
-
-		const total =
-			existing_count
-			+
-			pending_count;
-
-
-		this.$body
-			.find(
-				".archive-shared-documents-counter"
-			)
-			.text(
-				`${total} / ${this.shared_documents_limit}`
-			);
-
-
-		if (!total) {
-
-			$list.html(`
-				<div class="archive-no-attachments">
-					لا توجد مستندات مضافة لهذه العملية
-				</div>
-			`);
-
+		const $panel = this.$body.find(".archive-shared-documents-panel");
+		if (!$panel.length) {
 			return;
 		}
 
+		const can_manage_saved = Boolean(this.can_manage_attachments);
+		const invoice_count = this.get_bucket_effective_count("invoice");
+		const prev_count = this.get_bucket_effective_count("previous_notice");
+		const invoice_limit = this.get_bucket_limit("invoice");
+		const prev_limit = this.get_bucket_limit("previous_notice");
+		const total = invoice_count + prev_count;
+		const total_limit = invoice_limit + prev_limit;
 
-		const existing_html =
-			this.existing_shared_documents
-				.map(
-					(document) => {
+		$panel
+			.find(".archive-shared-documents-counter")
+			.text(`${total} / ${total_limit}`);
 
-						return `
-							<div class="archive-attachment-item archive-existing-document">
+		$panel
+			.find('[data-role-counter="invoice"]')
+			.text(`${invoice_count} / ${invoice_limit}`)
+			.toggleClass("is-over-limit", invoice_count > invoice_limit);
 
-								<div class="archive-file-info">
+		$panel
+			.find('[data-role-counter="previous_notice"]')
+			.text(`${prev_count} / ${prev_limit}`)
+			.toggleClass("is-over-limit", prev_count > prev_limit);
 
-									<div class="archive-file-icon">
-										${this.get_document_extension(
-											document.file_name
-										)}
-									</div>
+		const buckets = {
+			invoice: [],
+			previous_notice: [],
+		};
 
-									<div>
+		(this.existing_shared_documents || []).forEach((document) => {
+			const file_name = document.file_name || "ملف";
+			const orig_role = this.get_saved_doc_original_role(document);
+			const eff_role = this.get_saved_doc_effective_role(document);
+			const is_pending_move = eff_role !== orig_role;
+			const other_role =
+				eff_role === "invoice" ? "previous_notice" : "invoice";
+			const move_btn_label =
+				other_role === "invoice" ? "⇄ فاتورة" : "⇄ إشعار سابق";
+			const draggable_attr = can_manage_saved ? 'draggable="true"' : "";
+			const card_classes = [
+				"archive-attachment-item",
+				"archive-existing-document",
+				"archive-doc-card",
+				can_manage_saved ? "is-draggable" : "",
+				is_pending_move ? "is-pending-reclassify" : "",
+			]
+				.filter(Boolean)
+				.join(" ");
 
-										<div class="archive-file-name">
-											${frappe.utils.escape_html(
-												document.file_name
-												|| "ملف"
-											)}
-										</div>
-
-										<div class="archive-file-size">
-											مضاف مسبقاً
-										</div>
-
-									</div>
-
-								</div>
-
-
-								<div class="archive-attachment-actions">
-
-									${document.is_new_invoice ? `
-										<span class="archive-existing-badge archive-new-invoice-badge">
-											فاتورة جديدة
-										</span>
-									` : ""}
-
-									<span class="archive-existing-badge">
-										✓ محفوظ
-									</span>
-
-									<a
-										class="btn btn-default btn-sm"
-										href="${frappe.utils.escape_html(
-											document.file
-										)}"
-										download>
-										تنزيل
-									</a>
-
-								</div>
-
+			buckets[eff_role].push(`
+				<div
+					class="${card_classes}"
+					${draggable_attr}
+					data-drag-kind="saved"
+					data-drag-id="${frappe.utils.escape_html(document.name || "")}"
+					data-source-role="${eff_role}"
+				>
+					<div class="archive-file-info">
+						${
+							can_manage_saved
+								? `<span class="archive-doc-drag-handle" title="${__("اسحب لنقل الملف إلى الخانة الأخرى")}">⋮⋮</span>`
+								: ""
+						}
+						<div class="archive-file-icon">${this.get_document_extension(file_name)}</div>
+						<div>
+							<div
+								class="archive-file-name"
+								title="${frappe.utils.escape_html(file_name)}"
+							>
+								${frappe.utils.escape_html(file_name)}
 							</div>
-						`;
-					}
-				)
-				.join("");
-
-
-		const pending_html =
-			this.pending_shared_files
-				.map(
-					(
-						file,
-						index
-					) => {
-
-						return `
-							<div class="archive-attachment-item archive-pending-document">
-
-								<div class="archive-file-info">
-
-									<div class="archive-file-icon">
-										${this.file_extension(
-											file
-										)}
-									</div>
-
-									<div>
-
-										<div class="archive-file-name">
-											${frappe.utils.escape_html(
-												file.name
-											)}
-										</div>
-
-										<div class="archive-file-size">
-											${this.format_size(
-												file.size
-											)}
-											· جديد
-										</div>
-
-									</div>
-
-								</div>
-
-
-								<div class="archive-attachment-actions">
-
-									<button
-										type="button"
-										class="btn btn-default btn-sm archive-remove-shared-file"
-										data-index="${index}">
-										إزالة
-									</button>
-
-								</div>
-
+							<div class="archive-file-size">
+								${frappe.utils.escape_html(this.get_shared_doc_role_label(eff_role))} · ${is_pending_move ? "سيُعاد تسميته تلقائياً عند الحفظ" : "مضاف مسبقاً"}
 							</div>
-						`;
+						</div>
+					</div>
+
+					<div class="archive-attachment-actions">
+						${
+							document.is_new_invoice
+								? `<span class="archive-existing-badge archive-new-invoice-badge">فاتورة جديدة</span>`
+								: ""
+						}
+						${
+							is_pending_move
+								? `<span class="archive-existing-badge archive-pending-move-badge" title="${frappe.utils.escape_html(`سيُنقل من ${this.get_shared_doc_role_label(orig_role)} إلى ${this.get_shared_doc_role_label(eff_role)} ويُعاد تسميته تلقائياً عند الحفظ`)}">⇄ سيُنقل عند الحفظ</span>`
+								: `<span class="archive-existing-badge">✓ محفوظ</span>`
+						}
+						<a
+							class="btn btn-default btn-sm"
+							href="${frappe.utils.escape_html(document.file || "")}"
+							download="${frappe.utils.escape_html(file_name)}"
+						>
+							تنزيل
+						</a>
+						${
+							can_manage_saved
+								? (
+									is_pending_move
+										? `
+											<button
+												type="button"
+												class="btn btn-default btn-sm archive-doc-undo-move-btn archive-undo-shared-reclassify"
+												data-shared-document-name="${frappe.utils.escape_html(document.name || "")}"
+											>
+												تراجع عن النقل
+											</button>
+										`
+										: `
+											<button
+												type="button"
+												class="btn btn-default btn-sm archive-doc-quick-move-btn archive-quick-move-shared-doc"
+												data-drag-kind="saved"
+												data-drag-id="${frappe.utils.escape_html(document.name || "")}"
+												data-target-role="${other_role}"
+												title="${frappe.utils.escape_html(`نقل إلى ${this.get_shared_doc_role_label(other_role)}`)}"
+											>
+												${move_btn_label}
+											</button>
+										`
+								)
+								: ""
+						}
+					</div>
+				</div>
+			`);
+		});
+
+		(this.pending_shared_files || []).forEach((entry, index) => {
+			const file = entry && entry.file ? entry.file : entry;
+			if (!file) {
+				return;
+			}
+			const eff_role = this.normalize_shared_doc_role(entry?.document_role);
+			const other_role =
+				eff_role === "invoice" ? "previous_notice" : "invoice";
+			const move_btn_label =
+				other_role === "invoice" ? "⇄ فاتورة" : "⇄ إشعار سابق";
+
+			buckets[eff_role].push(`
+				<div
+					class="archive-attachment-item archive-pending-document archive-doc-card is-draggable"
+					draggable="true"
+					data-drag-kind="pending"
+					data-drag-id="${index}"
+					data-source-role="${eff_role}"
+				>
+					<div class="archive-file-info">
+						<span class="archive-doc-drag-handle" title="${__("اسحب لنقل الملف إلى الخانة الأخرى")}">⋮⋮</span>
+						<div class="archive-file-icon">${this.file_extension(file)}</div>
+						<div>
+							<div
+								class="archive-file-name"
+								title="${frappe.utils.escape_html(file.name)}"
+							>
+								${frappe.utils.escape_html(file.name)}
+							</div>
+							<div class="archive-file-size">
+								${this.format_size(file.size)} · ${frappe.utils.escape_html(this.get_shared_doc_role_label(eff_role))} · جديد
+							</div>
+						</div>
+					</div>
+
+					<div class="archive-attachment-actions">
+						<span class="archive-existing-badge archive-pending-new-badge">جديد</span>
+						<button
+							type="button"
+							class="btn btn-default btn-sm archive-doc-quick-move-btn archive-quick-move-shared-doc"
+							data-drag-kind="pending"
+							data-drag-id="${index}"
+							data-target-role="${other_role}"
+							title="${frappe.utils.escape_html(`نقل إلى ${this.get_shared_doc_role_label(other_role)}`)}"
+						>
+							${move_btn_label}
+						</button>
+						<button
+							type="button"
+							class="btn btn-default btn-sm archive-remove-shared-file"
+							data-index="${index}"
+						>
+							إزالة
+						</button>
+					</div>
+				</div>
+			`);
+		});
+
+		for (const role of ["invoice", "previous_notice"]) {
+			const $bucket_list = $panel.find(`[data-role-list="${role}"]`);
+			if (!buckets[role].length) {
+				$bucket_list.html(`
+					<div class="archive-doc-bucket-empty">
+						${
+							role === "invoice"
+								? "لا توجد ملفات في فاتورة العملية"
+								: "لا توجد ملفات في إشعار سابق للعملية"
+						}
+					</div>
+				`);
+			} else {
+				$bucket_list.html(buckets[role].join(""));
+			}
+		}
+
+		// Card drag events
+		$panel
+			.find('.archive-doc-card[draggable="true"]')
+			.off(".archiveSharedCardDnd")
+			.on("dragstart.archiveSharedCardDnd", (event) => {
+				const $card = $(event.currentTarget);
+				const kind = $card.attr("data-drag-kind");
+				const id = $card.attr("data-drag-id");
+				const source_role = $card.attr("data-source-role");
+				this._dragging_shared_item = { kind, id, source_role };
+				$card.addClass("is-dragging-card");
+				const dt = event.originalEvent?.dataTransfer;
+				if (dt) {
+					dt.effectAllowed = "move";
+					try {
+						dt.setData("text/plain", JSON.stringify(this._dragging_shared_item));
+					} catch (e) {
+						// ignore
 					}
-				)
-				.join("");
-
-
-		$list.html(
-			existing_html
-			+
-			pending_html
-		);
-
-
-		$list
-			.find(
-				".archive-remove-shared-file"
-			)
-			.on(
-				"click",
-				(event) => {
-
-					const index =
-						Number(
-							$(
-								event.currentTarget
-							)
-							.data(
-								"index"
-							)
-						);
-
-
-					this.remove_pending_shared_file(
-						index
-					);
 				}
-			);
+			})
+			.on("dragend.archiveSharedCardDnd", (event) => {
+				$(event.currentTarget).removeClass("is-dragging-card");
+				this._dragging_shared_item = null;
+				$panel
+					.find(".archive-doc-bucket")
+					.removeClass("is-drag-over-internal is-drag-over-files");
+				$panel.find(".archive-shared-documents-dropzone").removeClass("is-dragging");
+			});
+
+		$panel
+			.find(".archive-quick-move-shared-doc")
+			.off(".archiveSharedQuickMove")
+			.on("click.archiveSharedQuickMove", (event) => {
+				const $btn = $(event.currentTarget);
+				this.move_shared_item_to_role(
+					{
+						kind: $btn.attr("data-drag-kind"),
+						id: $btn.attr("data-drag-id"),
+					},
+					$btn.attr("data-target-role")
+				);
+			});
+
+		$panel
+			.find(".archive-undo-shared-reclassify")
+			.off(".archiveSharedQuickMove")
+			.on("click.archiveSharedQuickMove", (event) => {
+				const doc_name = $(event.currentTarget).attr("data-shared-document-name");
+				this.undo_saved_doc_reclassify(doc_name);
+			});
+
+		$panel
+			.find(".archive-remove-shared-file")
+			.off(".archiveSharedRemove")
+			.on("click.archiveSharedRemove", (event) => {
+				const index = Number($(event.currentTarget).data("index"));
+				this.remove_pending_shared_file(index);
+			});
 	}
 
 
@@ -1030,7 +1367,10 @@ archive.ui.OperationDialog = class OperationDialog {
 	}
 
 
-	add_shared_files(files) {
+	add_shared_files(files, target_role = "previous_notice") {
+		const clean_role = this.normalize_shared_doc_role(target_role);
+		const bucket_limit = this.get_bucket_limit(clean_role);
+		const bucket_label = this.get_shared_doc_role_label(clean_role);
 
 		const valid_files =
 			files.filter(
@@ -1067,10 +1407,20 @@ archive.ui.OperationDialog = class OperationDialog {
 					file
 				);
 
+			if (
+				this.extraction_file
+				&& this.shared_file_key(this.extraction_file) === key
+			) {
+				frappe.show_alert({
+					message: __("ملف استخراج البيانات لا يمكن استخدامه كمستند مشترك في نفس العملية."),
+					indicator: "orange",
+				});
+				continue;
+			}
 
-			const exists =
+			const existing_entry =
 				this.pending_shared_files
-					.some(
+					.find(
 						(item) =>
 							this.shared_file_key(
 								item
@@ -1079,23 +1429,27 @@ archive.ui.OperationDialog = class OperationDialog {
 					);
 
 
-			if (exists) {
+			if (existing_entry) {
+				if (existing_entry.document_role !== clean_role) {
+					frappe.show_alert({
+						message: __(
+							`الملف «${file.name}» مضاف مسبقاً في «${this.get_shared_doc_role_label(existing_entry.document_role)}»؛ يمكنك سحبه مباشرة لتغيير تصنيفه.`
+						),
+						indicator: "orange",
+					});
+				}
 				continue;
 			}
 
 
-			const total_after_add =
-				this.existing_shared_documents.length
-				+
-				this.pending_shared_files.length
-				+
-				1;
+			const role_after_add =
+				this.get_bucket_effective_count(clean_role) + 1;
 
 
 			if (
-				total_after_add
+				role_after_add
 				>
-				this.shared_documents_limit
+				bucket_limit
 			) {
 				frappe.msgprint({
 					title:
@@ -1103,7 +1457,7 @@ archive.ui.OperationDialog = class OperationDialog {
 
 					message:
 						__(
-							`يمكن إرفاق ${this.shared_documents_limit} مستندات كحد أقصى للعملية.`
+							`يمكن إرفاق ${bucket_limit} ملفات كحد أقصى في حقل «${bucket_label}».`
 						),
 
 					indicator:
@@ -1114,9 +1468,10 @@ archive.ui.OperationDialog = class OperationDialog {
 			}
 
 
-			this.pending_shared_files.push(
-				file
-			);
+			this.pending_shared_files.push({
+				file,
+				document_role: clean_role,
+			});
 		}
 
 
@@ -1380,7 +1735,7 @@ archive.ui.OperationDialog = class OperationDialog {
 						Number(allow_duplicate.get_value() || 0)
 					);
 					const typed_no = this.get_operation_number_input_value();
-					if (is_dup && typed_no && !this.operation_group_context?.exists) {
+					if (is_dup && typed_no) {
 						this.fetch_operation_number_lookup(typed_no, {
 							commit_exact: true,
 						});
@@ -1898,59 +2253,27 @@ archive.ui.OperationDialog = class OperationDialog {
 									</div>
 
 									<div class="archive-shared-documents-help">
-										الفاتورة، الإشعار السابق، والمستندات المشتركة
+										أرفق «فاتورة العملية» أو «إشعار سابق للعملية»، أو اسحب الملفات بين الخانتين لتعديل تصنيفها
 									</div>
 								</div>
 
-								<div class="archive-shared-documents-counter">
-									0 / 10
+								<div class="archive-shared-documents-counter" dir="ltr">
+									0 / ${this.shared_documents_limit}
 								</div>
 
 							</div>
 
-
-							<div class="archive-shared-documents-dropzone">
-
-								<input
-									type="file"
-									class="archive-shared-documents-input"
-									accept="
-										application/pdf,
-										image/*,
-										application/msword,
-										application/vnd.openxmlformats-officedocument.wordprocessingml.document,
-										application/vnd.ms-excel,
-										application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,
-										.pdf,
-										.doc,
-										.docx,
-										.xls,
-										.xlsx
-									"
-									multiple
-									hidden
-								>
-
-
-								<div class="archive-upload-icon">
-									＋
-								</div>
-
-
-								<div>
-									<div class="archive-upload-title">
-										إضافة مستندات
-									</div>
-
-									<div class="archive-upload-help">
-										اسحب الملفات هنا أو اضغط للاختيار
-									</div>
-								</div>
-
-							</div>
-
-
-							<div class="archive-shared-documents-list">
+							<div class="archive-doc-buckets-grid">
+								${this.render_shared_bucket_shell_html(
+									"invoice",
+									"فاتورة العملية",
+									"الفاتورة الأساسية والفواتير الجديدة"
+								)}
+								${this.render_shared_bucket_shell_html(
+									"previous_notice",
+									"إشعار سابق للعملية",
+									"الإشعارات السابقة والمستندات الملحقة"
+								)}
 							</div>
 
 						</div>
@@ -3632,11 +3955,6 @@ archive.ui.OperationDialog = class OperationDialog {
 					".archive-extraction-input"
 				)[0];
 
-			const shared_documents_input =
-				this.$body.find(
-					".archive-shared-documents-input"
-				)[0];
-
 
 			// ========================================================
 			// Extraction file
@@ -3727,74 +4045,89 @@ archive.ui.OperationDialog = class OperationDialog {
 
 
 			// ========================================================
-			// Shared operation documents
+			// Shared operation documents (Two buckets + Bidirectional DnD)
 			// ========================================================
 
-			this.$body
-				.find(
-					".archive-shared-documents-dropzone"
-				)
-				.off(
-					"click.archiveSharedDocuments"
-				)
-				.on(
-					"click.archiveSharedDocuments",
-					() => {
-						shared_documents_input
-							?.click();
-					}
+			const $panel = this.$body.find(".archive-shared-documents-panel");
+			$panel.find(".archive-doc-bucket[data-doc-role]").each((_, bucketEl) => {
+				const $bucket = $(bucketEl);
+				const role = this.normalize_shared_doc_role(
+					$bucket.attr("data-doc-role")
 				);
+				const $dropzone = $bucket.find(".archive-shared-documents-dropzone");
+				const input = $bucket.find(".archive-shared-documents-input")[0];
 
+				if (input && $dropzone.length) {
+					$dropzone
+						.off(".archiveSharedDocuments")
+						.on("click.archiveSharedDocuments", () => {
+							input.click();
+						});
 
-			if (shared_documents_input) {
-
-				$(shared_documents_input)
-					.off(
-						"change.archiveSharedDocuments"
-					)
-					.on(
-						"change.archiveSharedDocuments",
-						() => {
-
-							const files =
-								Array.from(
-									shared_documents_input
-										.files
-									|| []
-								);
-
-
+					$(input)
+						.off(".archiveSharedDocuments")
+						.on("change.archiveSharedDocuments", () => {
+							const files = Array.from(input.files || []);
 							if (files.length) {
-								this.add_shared_files(
-									files
-								);
+								this.add_shared_files(files, role);
 							}
-
-
-							shared_documents_input.value =
-								"";
-						}
-					);
-			}
-
-
-			this.enable_dropzone(
-				this.$body.find(
-					".archive-shared-documents-dropzone"
-				),
-
-				(files) => {
-
-					if (!files.length) {
-						return;
-					}
-
-
-					this.add_shared_files(
-						files
-					);
+							input.value = "";
+						});
 				}
-			);
+
+				$bucket
+					.off(".archiveSharedBucketDnd")
+					.on("dragover.archiveSharedBucketDnd", (event) => {
+						const dt = event.originalEvent?.dataTransfer;
+						if (this._dragging_shared_item) {
+							if (this._dragging_shared_item.source_role !== role) {
+								event.preventDefault();
+								event.stopPropagation();
+								if (dt) dt.dropEffect = "move";
+								$bucket.addClass("is-drag-over-internal");
+							}
+							return;
+						}
+						const has_files =
+							dt && Array.from(dt.types || []).includes("Files");
+						if (has_files) {
+							event.preventDefault();
+							event.stopPropagation();
+							if (dt) dt.dropEffect = "copy";
+							$bucket.addClass("is-drag-over-files");
+							$dropzone.addClass("is-dragging");
+						}
+					})
+					.on("dragleave.archiveSharedBucketDnd", (event) => {
+						const related = event.originalEvent?.relatedTarget;
+						if (related && bucketEl.contains(related)) {
+							return;
+						}
+						$bucket.removeClass("is-drag-over-internal is-drag-over-files");
+						$dropzone.removeClass("is-dragging");
+					})
+					.on("drop.archiveSharedBucketDnd", (event) => {
+						event.preventDefault();
+						event.stopPropagation();
+						$bucket.removeClass("is-drag-over-internal is-drag-over-files");
+						$dropzone.removeClass("is-dragging");
+
+						if (this._dragging_shared_item) {
+							const dragged = this._dragging_shared_item;
+							this._dragging_shared_item = null;
+							$panel.find(".archive-doc-card.is-dragging-card").removeClass("is-dragging-card");
+							this.move_shared_item_to_role(dragged, role);
+							return;
+						}
+
+						const files = Array.from(
+							event.originalEvent?.dataTransfer?.files || []
+						);
+						if (files.length) {
+							this.add_shared_files(files, role);
+						}
+					});
+			});
 		}
 
 
@@ -4403,9 +4736,13 @@ archive.ui.OperationDialog = class OperationDialog {
 		// ========================================================
 
 		for (
-			const file
+			const entry
 			of this.pending_shared_files
 		) {
+			const file = entry && entry.file ? entry.file : entry;
+			const document_role = this.normalize_shared_doc_role(
+				entry?.document_role
+			);
 
 			const item =
 				await this.upload_file_once(
@@ -4413,9 +4750,10 @@ archive.ui.OperationDialog = class OperationDialog {
 				);
 
 
-			shared_documents.push(
-				item
-			);
+			shared_documents.push({
+				...item,
+				document_role,
+			});
 
 
 			const exists =
@@ -5056,6 +5394,9 @@ archive.ui.OperationDialog = class OperationDialog {
 						shared_documents:
 							upload_result
 								.shared_documents,
+
+						reclassify_shared_documents:
+							this.get_reclassify_shared_documents_payload(),
 
 						extraction_source_file:
 							upload_result

@@ -13,6 +13,10 @@ const ARCHIVE_GENERAL_SETTINGS_FIELDS = [
 	"bank_transfer_rate_max",
 	"sender_account_validation_section",
 	"enable_sender_account_validation",
+	"operation_documents_limits_section",
+	"max_operation_invoice_documents",
+	"operation_documents_limits_col_break",
+	"max_operation_previous_notice_documents",
 	"final_swift_section",
 	"final_swift_banks",
 ];

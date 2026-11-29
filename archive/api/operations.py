@@ -27,9 +27,17 @@ from archive.api.operation_search import (
 )
 
 from archive.domain.shared_documents import (
+    DOCUMENT_ROLE_INVOICE,
+    DOCUMENT_ROLE_PREVIOUS_NOTICE,
+    MAX_SHARED_DOCUMENTS,
     create_shared_operation_documents,
     delete_shared_operation_documents,
-    MAX_SHARED_DOCUMENTS,
+    get_document_role_label,
+    get_group_role_counts,
+    get_shared_document_limits,
+    normalize_shared_document_role,
+    reclassify_shared_operation_documents,
+    sync_group_shared_document_names,
 )
 from archive.api.pdf_parser import (
     extract_operation_data
@@ -846,6 +854,7 @@ def _prepare_shared_document_file_docs(
 
         file_id = None
         file_url = None
+        document_role = DOCUMENT_ROLE_PREVIOUS_NOTICE
 
 
         if isinstance(
@@ -879,6 +888,11 @@ def _prepare_shared_document_file_docs(
                     "file"
                 )
             ).strip()
+
+            document_role = normalize_shared_document_role(
+                item.get("document_role"),
+                is_new_invoice=bool(cint(item.get("is_new_invoice"))),
+            )
 
 
         else:
@@ -953,11 +967,158 @@ def _prepare_shared_document_file_docs(
 
 
         file_docs.append(
-            file_doc
+            {
+                "file_doc": file_doc,
+                "document_role": document_role,
+            }
         )
 
 
     return file_docs
+
+
+def _normalize_reclassify_shared_documents_payload(
+    reclassify_shared_documents: Any,
+    *,
+    exclude_names: list[str] | set[str] | None = None,
+) -> list[dict[str, str]]:
+    if not reclassify_shared_documents:
+        return []
+
+    excluded = {
+        cstr(name).strip()
+        for name in (exclude_names or [])
+        if cstr(name).strip()
+    }
+
+    if isinstance(reclassify_shared_documents, dict):
+        raw_items = [
+            {"name": key, "document_role": val}
+            for key, val in reclassify_shared_documents.items()
+        ]
+    elif isinstance(reclassify_shared_documents, list):
+        raw_items = reclassify_shared_documents
+    else:
+        frappe.throw(
+            _("بيانات نقل تصنيف المستندات غير صحيحة.")
+        )
+
+    normalized: list[dict[str, str]] = []
+    seen: dict[str, int] = {}
+
+    for item in raw_items:
+        if not isinstance(item, dict):
+            frappe.throw(
+                _("بيانات أحد المستندات المطلوب نقل تصنيفها غير صحيحة.")
+            )
+        doc_name = cstr(
+            item.get("name") or item.get("document") or ""
+        ).strip()
+        target_role = cstr(
+            item.get("document_role") or item.get("target_role") or ""
+        ).strip().lower()
+        if not doc_name or doc_name in excluded:
+            continue
+        if target_role not in (DOCUMENT_ROLE_INVOICE, DOCUMENT_ROLE_PREVIOUS_NOTICE):
+            frappe.throw(
+                _("نوع المستند المستهدف غير صالح: {0}").format(target_role)
+            )
+        entry = {"name": doc_name, "document_role": target_role}
+        if doc_name in seen:
+            normalized[seen[doc_name]] = entry
+        else:
+            seen[doc_name] = len(normalized)
+            normalized.append(entry)
+
+    return normalized
+
+
+def _log_shared_documents_reclassified_event(
+    operation,
+    reclassified_documents: list[dict[str, Any]],
+) -> None:
+    if not reclassified_documents:
+        return
+
+    if len(reclassified_documents) == 1:
+        item = reclassified_documents[0]
+        title = "تم نقل «{0}» من {1} إلى {2}".format(
+            cstr(item.get("file_name") or item.get("document")).strip(),
+            cstr(item.get("from_label") or item.get("from_role")).strip(),
+            cstr(item.get("to_label") or item.get("to_role")).strip(),
+        )
+    else:
+        title = "تم تغيير تصنيف {0} مستندات للعملية".format(
+            len(reclassified_documents)
+        )
+
+    log_operation_event(
+        operation.name,
+        "attachment_reclassified",
+        title,
+        details={
+            "operation_group": operation.operation_group,
+            "files": reclassified_documents,
+        },
+        event_source="User",
+    )
+
+
+def _validate_merged_shared_document_limits(
+    source_group: str,
+    target_group: str,
+    target_label: str,
+) -> None:
+    limits = get_shared_document_limits()
+    target_counts = get_group_role_counts(target_group)
+
+    target_hashes = {
+        cstr(h).strip()
+        for h in frappe.get_all(
+            "Archive Operation Document",
+            filters={"operation_group": target_group},
+            pluck="content_hash",
+            limit_page_length=0,
+        )
+        if cstr(h).strip()
+    }
+
+    source_docs = frappe.get_all(
+        "Archive Operation Document",
+        filters={"operation_group": source_group},
+        fields=["document_role", "content_hash"],
+        limit_page_length=0,
+    )
+
+    net_source_counts: dict[str, int] = {
+        DOCUMENT_ROLE_INVOICE: 0,
+        DOCUMENT_ROLE_PREVIOUS_NOTICE: 0,
+    }
+    for doc in source_docs:
+        chash = cstr(doc.get("content_hash")).strip()
+        if chash and chash in target_hashes:
+            continue
+        role = normalize_shared_document_role(doc.get("document_role"))
+        if role in net_source_counts:
+            net_source_counts[role] += 1
+
+    for role in (DOCUMENT_ROLE_INVOICE, DOCUMENT_ROLE_PREVIOUS_NOTICE):
+        src_c = net_source_counts.get(role, 0)
+        if src_c <= 0:
+            continue
+        projected = src_c + target_counts.get(role, 0)
+        if projected > limits[role]:
+            frappe.throw(
+                _(
+                    "لا يمكن دمج المستندات مع الرقم {0} لأن عدد ملفات «{1}» "
+                    "بعد الدمج سيصبح {2} بينما الحد الأقصى هو {3}."
+                ).format(
+                    frappe.bold(target_label),
+                    get_document_role_label(role),
+                    projected,
+                    limits[role],
+                )
+            )
 
 def get_final_swift_count(
     operation,
@@ -1230,6 +1391,11 @@ def serialize_part_attachment(
 def serialize_shared_document_for_view(
     row,
 ) -> dict[str, Any]:
+    is_new_invoice = bool(cint(row.get("is_new_invoice")))
+    role = normalize_shared_document_role(
+        row.get("document_role"),
+        is_new_invoice=is_new_invoice,
+    )
 
     return {
         "name":
@@ -1242,10 +1408,13 @@ def serialize_shared_document_for_view(
             row.source_operation,
 
         "document_role":
-            row.document_role,
+            role,
+
+        "document_role_label":
+            get_document_role_label(role),
 
         "is_new_invoice":
-            bool(cint(row.get("is_new_invoice"))),
+            is_new_invoice,
 
         "file":
             row.file,
@@ -1554,6 +1723,18 @@ def get_operation_group_view_context(
     )
 
 
+    serialized_shared_documents = [
+        serialize_shared_document_for_view(row)
+        for row in shared_documents
+    ]
+    limits = get_shared_document_limits()
+    invoice_count = sum(
+        1
+        for row in serialized_shared_documents
+        if row["document_role"] == DOCUMENT_ROLE_INVOICE
+    )
+    previous_notice_count = len(serialized_shared_documents) - invoice_count
+
     return {
         "name":
             group.name,
@@ -1576,21 +1757,27 @@ def get_operation_group_view_context(
             parts_count,
 
         "shared_documents":
-            [
-                serialize_shared_document_for_view(
-                    row
-                )
-                for row
-                in shared_documents
-            ],
+            serialized_shared_documents,
 
         "shared_documents_count":
             len(
-                shared_documents
+                serialized_shared_documents
             ),
 
         "shared_documents_limit":
-            MAX_SHARED_DOCUMENTS,
+            limits["total"],
+
+        "invoice_documents_count":
+            invoice_count,
+
+        "previous_notice_documents_count":
+            previous_notice_count,
+
+        "invoice_documents_limit":
+            limits["invoice"],
+
+        "previous_notice_documents_limit":
+            limits["previous_notice"],
     }
 
 
@@ -1969,6 +2156,11 @@ def create_operation(
         str | None = None,
     extraction_file_id:
         str | None = None,
+    reclassify_shared_documents:
+        list[dict[str, Any]]
+        | dict[str, str]
+        | str
+        | None = None,
 ) -> dict[str, Any]:
     require_operations_screen_access()
 
@@ -1980,6 +2172,10 @@ def create_operation(
     shared_documents = _parse(
         shared_documents,
         [],
+    )
+
+    reclassify_shared_documents = _normalize_reclassify_shared_documents_payload(
+        _parse(reclassify_shared_documents, [])
     )
 
     extraction_file_id = cstr(
@@ -2218,132 +2414,27 @@ def create_operation(
 
 
     # ========================================================
-    # Shared documents
+    # Shared documents & reclassification
     #
     # خاصة بمجموعة العملية.
     # ========================================================
 
-    shared_file_docs = []
-
-    seen_shared_files = set()
-
-
-    for item in shared_documents:
-
-        file_id = None
-        file_url = None
-
-
-        if isinstance(
-            item,
-            str,
-        ):
-
-            # توافق مؤقت فقط مع أي استدعاء قديم.
-            file_url = cstr(
-                item
-            ).strip()
-
-
-        elif isinstance(
-            item,
-            dict,
-        ):
-
-            file_id = cstr(
-                item.get(
-                    "file_id"
-                )
-            ).strip() or None
-
-
-            file_url = cstr(
-                item.get(
-                    "file_url"
-                )
-            ).strip()
-
-
-        else:
-
+    if reclassify_shared_documents:
+        if not can_manage_operation_attachments():
             frappe.throw(
-                _(
-                    "بيانات أحد المستندات "
-                    "غير صحيحة."
-                )
+                _("ليس لديك صلاحية تغيير تصنيف مستندات العملية."),
+                frappe.PermissionError,
             )
+        require_fiscal_permission(target_fiscal_year, "edit", check_open=True)
 
-
-        if not file_url:
-
-            frappe.throw(
-                _(
-                    "يوجد مستند بدون رابط ملف."
-                )
-            )
-
-
-        # ========================================================
-        # Request identity
-        #
-        # File.name هو الهوية الأساسية.
-        # URL يستخدم فقط كتوافق قديم.
-        # ========================================================
-
-        identity_key = (
-            f"id:{file_id}"
-            if file_id
-            else f"url:{file_url}"
-        )
-
-
-        if (
-            identity_key
-            in seen_shared_files
-        ):
-            continue
-
-
-        seen_shared_files.add(
-            identity_key
-        )
-
-
-        # ========================================================
-        # Extraction remains a separate role
-        # ========================================================
-
-        if (
-            extraction_source_file
-            and
-            file_url
-            ==
-            extraction_source_file
-        ):
-
-            frappe.throw(
-                _(
-                    "ملف استخراج البيانات "
-                    "لا يمكن استخدامه كمستند "
-                    "مشترك في نفس العملية."
-                )
-            )
-
-
-        file_doc = (
-            get_unattached_uploaded_file(
-                file_id=
-                    file_id,
-
-                file_url=
-                    file_url,
-            )
-        )
-
-
-        shared_file_docs.append(
-            file_doc
-        )
+    shared_file_docs = _prepare_shared_document_file_docs(
+        shared_documents,
+        forbidden_file_urls=(
+            {extraction_source_file}
+            if extraction_source_file
+            else None
+        ),
+    )
 
 
     # ========================================================
@@ -2485,10 +2576,16 @@ def create_operation(
 
 
     # ========================================================
-    # Create shared documents
+    # Reclassify existing & create new shared documents
     #
     # doc.operation_group أصبح معروفاً الآن.
+    # نقل التصنيف أولاً لتحرير خانة إن كانت ممتلئة قبل الإضافة.
     # ========================================================
+
+    reclassified_shared_documents = reclassify_shared_operation_documents(
+        operation=doc,
+        role_changes=reclassify_shared_documents,
+    )
 
     created_shared_documents = (
         create_shared_operation_documents(
@@ -2648,6 +2745,12 @@ def create_operation(
     # Timeline: shared documents
     # ========================================================
 
+    if reclassified_shared_documents:
+        _log_shared_documents_reclassified_event(
+            doc,
+            reclassified_shared_documents,
+        )
+
     if created_shared_documents:
 
         log_operation_event(
@@ -2663,6 +2766,20 @@ def create_operation(
                     {
                         "document":
                             document.name,
+
+                        "document_role":
+                            normalize_shared_document_role(
+                                document.document_role,
+                                is_new_invoice=bool(cint(getattr(document, "is_new_invoice", 0))),
+                            ),
+
+                        "document_role_label":
+                            get_document_role_label(
+                                normalize_shared_document_role(
+                                    document.document_role,
+                                    is_new_invoice=bool(cint(getattr(document, "is_new_invoice", 0))),
+                                )
+                            ),
 
                         "file_name":
                             document.file_name,
@@ -2715,6 +2832,11 @@ def create_operation(
         "shared_documents_count":
             len(
                 created_shared_documents
+            ),
+
+        "shared_documents_reclassified":
+            len(
+                reclassified_shared_documents
             ),
     }
 
@@ -4208,6 +4330,7 @@ def get_operations_context(
             "saudi_customer_rate_bounds": get_saudi_customer_rate_bounds_payload(),
             "bank_transfer_rate_bounds": get_bank_transfer_rate_bounds_payload(),
             "sender_account_validation": get_sender_account_validation_payload(),
+            "shared_document_limits": get_shared_document_limits(),
             "capabilities": {
                 "can_view_timeline": can_view_timeline,
                 "can_change_initial_status": can_change_initial_status,
@@ -4215,6 +4338,7 @@ def get_operations_context(
                 "can_attach_final_swift": can_attach_swift,
                 "can_attach_incomplete_invoice": can_attach_incomplete,
                 "can_release_pending": can_release_pending,
+                "can_manage_attachments": bool(can_manage_operation_attachments()),
                 "final_swift_limit": MAX_FINAL_SWIFT_FILES,
                 "status_transitions": {
                     st: list(get_allowed_status_transitions(st))
@@ -4279,11 +4403,13 @@ def get_operations_context(
         "saudi_customer_rate_bounds": get_saudi_customer_rate_bounds_payload(),
         "bank_transfer_rate_bounds": get_bank_transfer_rate_bounds_payload(),
         "sender_account_validation": get_sender_account_validation_payload(),
+        "shared_document_limits": get_shared_document_limits(),
         "capabilities": {
             "can_change_initial_status": can_change_initial_status,
             "can_change_advanced_status": can_change_advanced_status,
             "can_attach_final_swift": can_attach_swift,
             "can_release_pending": can_release_pending,
+            "can_manage_attachments": bool(can_manage_operation_attachments()),
         },
     }
 # ============================================================
@@ -5244,6 +5370,11 @@ def _resolve_operation_attachment_target(
         shared_document.file_name or shared_file_doc.file_name or "مستند مشترك"
     ).strip()
 
+    shared_role = normalize_shared_document_role(
+        shared_document.document_role,
+        is_new_invoice=bool(cint(getattr(shared_document, "is_new_invoice", 0))),
+    )
+
     return {
         "operation": operation,
         "file_doc": shared_file_doc,
@@ -5254,7 +5385,7 @@ def _resolve_operation_attachment_target(
             file_name or shared_document.file
         ),
         "document_kind": "shared_document",
-        "document_label": "مستند مشترك",
+        "document_label": get_document_role_label(shared_role),
         "attachment": None,
         "shared_document": shared_document,
     }
@@ -6682,6 +6813,11 @@ def save_operation_re_extraction(
 
     file_id: str | None = None,
     file_url: str | None = None,
+    reclassify_shared_documents:
+        list[dict[str, Any]]
+        | dict[str, str]
+        | str
+        | None = None,
 ) -> dict[str, Any]:
     """
     حفظ إعادة استخراج بيانات عملية موجودة.
@@ -6724,6 +6860,15 @@ def save_operation_re_extraction(
     delete_shared_document_names = _parse(
         delete_shared_document_names,
         [],
+    )
+
+    reclassify_shared_documents = _normalize_reclassify_shared_documents_payload(
+        _parse(reclassify_shared_documents, []),
+        exclude_names=(
+            delete_shared_document_names
+            if isinstance(delete_shared_document_names, list)
+            else None
+        ),
     )
 
 
@@ -6865,6 +7010,7 @@ def save_operation_re_extraction(
         (
             shared_documents
             or delete_shared_document_names
+            or reclassify_shared_documents
         )
         and
         not can_manage_attachments
@@ -6872,7 +7018,7 @@ def save_operation_re_extraction(
 
         frappe.throw(
             _(
-                "ليس لديك صلاحية إضافة أو حذف "
+                "ليس لديك صلاحية إضافة أو حذف أو تعديل تصنيف "
                 "مستندات العملية المشتركة."
             ),
             frappe.PermissionError,
@@ -7620,6 +7766,16 @@ def save_operation_re_extraction(
         )
     )
 
+    reclassified_shared_documents = (
+        reclassify_shared_operation_documents(
+            operation=
+                operation,
+
+            role_changes=
+                reclassify_shared_documents,
+        )
+    )
+
 
     # ========================================================
     # Create Group Shared Documents
@@ -7732,6 +7888,11 @@ def save_operation_re_extraction(
         event_source=
             "PDF Extraction",
     )
+    if reclassified_shared_documents:
+        _log_shared_documents_reclassified_event(
+            operation,
+            reclassified_shared_documents,
+        )
     if created_shared_documents:
 
         log_operation_event(
@@ -7761,6 +7922,20 @@ def save_operation_re_extraction(
                     {
                         "document":
                             document.name,
+
+                        "document_role":
+                            normalize_shared_document_role(
+                                document.document_role,
+                                is_new_invoice=bool(cint(getattr(document, "is_new_invoice", 0))),
+                            ),
+
+                        "document_role_label":
+                            get_document_role_label(
+                                normalize_shared_document_role(
+                                    document.document_role,
+                                    is_new_invoice=bool(cint(getattr(document, "is_new_invoice", 0))),
+                                )
+                            ),
 
                         "file_name":
                             document.file_name,
@@ -7835,6 +8010,10 @@ def save_operation_re_extraction(
         "shared_documents_deleted":
             len(
                 deleted_shared_documents
+            ),
+        "shared_documents_reclassified":
+            len(
+                reclassified_shared_documents
             ),
 
         "permissions": {
@@ -8214,47 +8393,11 @@ def change_operation_number(
         and
         target_group_name
     ):
-
-        target_documents_count = (
-            frappe.db.count(
-                "Archive Operation Document",
-                {
-                    "operation_group":
-                        target_group_name,
-                },
-            )
+        _validate_merged_shared_document_limits(
+            old_group,
+            target_group_name,
+            new_operation_no,
         )
-
-
-        projected_count = (
-            target_documents_count
-            +
-            len(
-                source_shared_documents
-            )
-        )
-
-
-        if (
-            projected_count
-            >
-            MAX_SHARED_DOCUMENTS
-        ):
-
-            frappe.throw(
-                _(
-                    "لا يمكن نقل العملية إلى الرقم "
-                    "{0} لأن عدد المستندات المشتركة "
-                    "بعد الدمج سيصبح {1}، "
-                    "والحد الأقصى هو {2}."
-                ).format(
-                    frappe.bold(
-                        new_operation_no
-                    ),
-                    projected_count,
-                    MAX_SHARED_DOCUMENTS,
-                )
-            )
 
 
     # ========================================================
@@ -8382,24 +8525,24 @@ def change_operation_number(
             source_shared_documents
         ):
 
-            _move_shared_document_to_group(
+            moved = _move_shared_document_to_group(
                 document.name,
                 new_group,
             )
 
+            if moved:
+                moved_shared_documents.append(
+                    {
+                        "document":
+                            document.name,
 
-            moved_shared_documents.append(
-                {
-                    "document":
-                        document.name,
+                        "file_name":
+                            document.file_name,
 
-                    "file_name":
-                        document.file_name,
-
-                    "file_url":
-                        document.file,
-                }
-            )
+                        "file_url":
+                            document.file,
+                    }
+                )
 
 
         # ====================================================
@@ -8430,6 +8573,10 @@ def change_operation_number(
                 ignore_permissions=True,
                 force=True,
             )
+
+    sync_group_shared_document_names(new_group)
+    if old_group and old_group != new_group and frappe.db.exists("Archive Operation Group", old_group):
+        sync_group_shared_document_names(old_group)
 
 
     # ========================================================
@@ -8520,22 +8667,42 @@ def change_operation_number(
 def _move_shared_document_to_group(
     document_name: str,
     target_group: str,
-) -> None:
+) -> bool:
+    """
+    Moves an Archive Operation Document to `target_group`.
+    If `target_group` already holds a document with the exact same `content_hash`
+    (matching `uniqueness_key`), safely deduplicates by deleting the redundant
+    source record without touching the target record or the physical file on disk.
+    Returns True if moved, False if deduplicated/skipped.
+    """
     doc_info = frappe.db.get_value(
         "Archive Operation Document",
         document_name,
-        ["document_role", "content_hash"],
+        ["document_role", "content_hash", "operation_group"],
         as_dict=True,
     )
     if not doc_info:
-        return
+        return False
 
-    role = cstr(doc_info.get("document_role")).strip()
+    if cstr(doc_info.get("operation_group")).strip() == cstr(target_group).strip():
+        return False
+
     content_hash = cstr(doc_info.get("content_hash")).strip()
-    if role == "invoice":
-        new_uniqueness_key = f"invoice:{target_group}"
-    else:
-        new_uniqueness_key = f"attachment:{target_group}:{content_hash}"
+    new_uniqueness_key = f"attachment:{target_group}:{content_hash}"
+
+    existing_target_doc = frappe.db.get_value(
+        "Archive Operation Document",
+        {"uniqueness_key": new_uniqueness_key},
+        "name",
+    )
+    if existing_target_doc and existing_target_doc != document_name:
+        frappe.delete_doc(
+            "Archive Operation Document",
+            document_name,
+            ignore_permissions=True,
+            force=True,
+        )
+        return False
 
     frappe.db.set_value(
         "Archive Operation Document",
@@ -8544,8 +8711,9 @@ def _move_shared_document_to_group(
             "operation_group": target_group,
             "uniqueness_key": new_uniqueness_key,
         },
-        update_modified=False,
+        update_modified=True,
     )
+    return True
 
 
 def _build_operation_number_change_plan(
@@ -8843,34 +9011,11 @@ def _build_operation_number_change_plan(
     # ========================================================
 
     if move_shared_documents:
-
-        projected_shared_documents_count = (
-            source_shared_documents_count
-            +
-            target_shared_documents_count
+        _validate_merged_shared_document_limits(
+            source_group,
+            target_group.name,
+            target_group.operation_no or new_operation_no,
         )
-
-
-        if (
-            projected_shared_documents_count
-            >
-            MAX_SHARED_DOCUMENTS
-        ):
-
-            frappe.throw(
-                _(
-                    "لا يمكن تغيير رقم العملية إلى {0}. "
-                    "بعد دمج المستندات المشتركة سيصبح "
-                    "العدد {1} بينما الحد الأقصى هو {2}."
-                ).format(
-                    frappe.bold(
-                        target_group.operation_no
-                        or new_operation_no
-                    ),
-                    projected_shared_documents_count,
-                    MAX_SHARED_DOCUMENTS,
-                )
-            )
 
 
     # ========================================================
@@ -8975,6 +9120,11 @@ def save_operation_view_changes(
         list[str]
         | str
         | None = None,
+    reclassify_shared_documents:
+        list[dict[str, Any]]
+        | dict[str, str]
+        | str
+        | None = None,
     extraction_file_id:
         str | None = None,
 
@@ -9009,6 +9159,15 @@ def save_operation_view_changes(
     delete_shared_document_names = _parse(
         delete_shared_document_names,
         [],
+    )
+
+    reclassify_shared_documents = _normalize_reclassify_shared_documents_payload(
+        _parse(reclassify_shared_documents, []),
+        exclude_names=(
+            delete_shared_document_names
+            if isinstance(delete_shared_document_names, list)
+            else None
+        ),
     )
     extraction_file_id = cstr(
         extraction_file_id
@@ -9095,6 +9254,9 @@ def save_operation_view_changes(
         "read"
     )
     require_fiscal_permission(operation.fiscal_year, "edit", check_open=True)
+    old_fiscal_year_before_save = cstr(
+        getattr(operation, "fiscal_year", None)
+    ).strip()
 
 
     # ========================================================
@@ -9172,6 +9334,7 @@ def save_operation_view_changes(
             new_attachments
             or delete_attachment_names
             or delete_shared_document_names
+            or reclassify_shared_documents
         )
         and not can_manage_attachments
     ):
@@ -10307,37 +10470,11 @@ def save_operation_view_changes(
                 # Recheck limit after locks.
                 # =============================================
 
-                current_target_documents_count = (
-                    frappe.db.count(
-                        "Archive Operation Document",
-                        {
-                            "operation_group":
-                                current_group,
-                        },
-                    )
+                _validate_merged_shared_document_limits(
+                    source_group,
+                    current_group,
+                    operation.operation_no or current_group,
                 )
-
-
-                if (
-                    current_target_documents_count
-                    +
-                    len(
-                        source_document_names
-                    )
-                    >
-                    MAX_SHARED_DOCUMENTS
-                ):
-
-                    frappe.throw(
-                        _(
-                            "لا يمكن إكمال تغيير رقم العملية "
-                            "لأن عدد المستندات المشتركة "
-                            "بعد الدمج سيتجاوز الحد الأقصى "
-                            "وهو {0}."
-                        ).format(
-                            MAX_SHARED_DOCUMENTS
-                        )
-                    )
 
 
                 for document_name in (
@@ -10470,6 +10607,10 @@ def save_operation_view_changes(
                         ignore_permissions=True,
                     )
 
+        sync_group_shared_document_names(current_group)
+        if source_group and source_group != current_group and frappe.db.exists("Archive Operation Group", source_group):
+            sync_group_shared_document_names(source_group)
+
 
         # ====================================================
         # Timeline
@@ -10532,6 +10673,14 @@ def save_operation_view_changes(
                 "User",
         )
 
+    if (
+        not operation_number_changed
+        and cstr(getattr(operation, "fiscal_year", None)).strip()
+        != old_fiscal_year_before_save
+        and operation.operation_group
+    ):
+        sync_group_shared_document_names(operation.operation_group)
+
     if should_register_incomplete_invoice:
         _apply_incomplete_invoice_registration(
             operation
@@ -10556,6 +10705,16 @@ def save_operation_view_changes(
         )
     )
 
+    reclassified_shared_documents = (
+        reclassify_shared_operation_documents(
+            operation=
+                operation,
+
+            role_changes=
+                reclassify_shared_documents,
+        )
+    )
+
 
     # ========================================================
     # Shared Documents
@@ -10563,8 +10722,7 @@ def save_operation_view_changes(
     # Group-level.
     # يستخدم نفس Domain Service الخاصة بـCreate.
     #
-    # الحذف يتم أولاً حتى يحرر مكاناً من حد 10
-    # إذا حذف المستخدم مستنداً وأضاف آخر
+    # الحذف ونقل التصنيف يتمان أولاً لتحرير الخانة قبل الإضافة
     # في نفس عملية الحفظ.
     # ========================================================
 
@@ -10686,6 +10844,11 @@ def save_operation_view_changes(
             event_source=
                 "User",
         )
+    if reclassified_shared_documents:
+        _log_shared_documents_reclassified_event(
+            operation,
+            reclassified_shared_documents,
+        )
     if created_shared_documents:
 
         log_operation_event(
@@ -10715,6 +10878,20 @@ def save_operation_view_changes(
                     {
                         "document":
                             document.name,
+
+                        "document_role":
+                            normalize_shared_document_role(
+                                document.document_role,
+                                is_new_invoice=bool(cint(getattr(document, "is_new_invoice", 0))),
+                            ),
+
+                        "document_role_label":
+                            get_document_role_label(
+                                normalize_shared_document_role(
+                                    document.document_role,
+                                    is_new_invoice=bool(cint(getattr(document, "is_new_invoice", 0))),
+                                )
+                            ),
 
                         "file_name":
                             document.file_name,
@@ -10854,6 +11031,10 @@ def save_operation_view_changes(
         "shared_documents_deleted":
             len(
                 deleted_shared_documents
+            ),
+        "shared_documents_reclassified":
+            len(
+                reclassified_shared_documents
             ),
 
         "permissions": {

@@ -609,6 +609,7 @@ archive.ui.OperationTimelineDialog = class {
             return [
                 "attachment_added",
                 "attachment_deleted",
+                "attachment_reclassified",
                 "attachment_downloaded",
                 "attachment_viewed",
                 "incomplete_invoice_completed",
@@ -988,6 +989,15 @@ archive.ui.OperationTimelineDialog = class {
                 class_name: "event-delete theme-red",
             },
 
+            attachment_reclassified: {
+                label: "تغيير تصنيف مرفق",
+                badge_label: "تغيير تصنيف مرفق",
+                icon: "fa-exchange",
+                marker_svg: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>`,
+                badge_svg: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>`,
+                class_name: "event-attachment theme-amber",
+            },
+
             final_swift_added: {
                 label: "إرفاق السويفت النهائي",
                 badge_label: "إرفاق السويفت النهائي",
@@ -1118,6 +1128,7 @@ archive.ui.OperationTimelineDialog = class {
 
             case "attachment_added":
             case "attachment_deleted":
+            case "attachment_reclassified":
             case "final_swift_added":
             case "final_swift_deleted":
             case "incomplete_invoice_completed":
@@ -1361,10 +1372,14 @@ archive.ui.OperationTimelineDialog = class {
         const is_deleted =
             event?.event_type === "attachment_deleted"
             || event?.event_type === "final_swift_deleted";
+        const is_reclassified =
+            event?.event_type === "attachment_reclassified";
 
         const section_label = is_deleted
             ? (files.length === 1 ? __("المرفق المحذوف") : __("المرفقات المحذوفة"))
-            : (files.length === 1 ? __("الملف") : __("الملفات"));
+            : is_reclassified
+                ? (files.length === 1 ? __("المرفق المنقول") : __("المرفقات المنقولة"))
+                : (files.length === 1 ? __("الملف") : __("الملفات"));
 
         return `
             <div class="archive-timeline-details">
@@ -1414,11 +1429,31 @@ archive.ui.OperationTimelineDialog = class {
         const badge_text = is_image ? "IMG" : "PDF";
         const badge_class = is_image ? "is-img" : "is-pdf";
 
+        const rename_meta_html =
+            file.old_file_name && file.new_file_name && file.old_file_name !== file.new_file_name
+                ? `<span style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#1d4ed8;background:#eff6ff;border:1px solid #bfdbfe;border-radius:999px;padding:2px 8px;font-weight:600;white-space:nowrap;" title="${this.escape_value(`${file.old_file_name} ← ${file.new_file_name}`)}">
+                        ${this.escape_value(file.old_file_name)} ← ${this.escape_value(file.new_file_name)}
+                   </span>`
+                : "";
+
+        const role_meta_html =
+            file.from_label && file.to_label
+                ? `<span style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:#92400e;background:#fef3c7;border:1px solid #fde68a;border-radius:999px;padding:2px 8px;font-weight:600;white-space:nowrap;">
+                        ${this.escape_value(file.from_label)} ← ${this.escape_value(file.to_label)}
+                   </span>${rename_meta_html}`
+                : file.document_role_label
+                    ? `<span style="display:inline-flex;align-items:center;font-size:11px;color:#475569;background:#f1f5f9;border:1px solid #e2e8f0;border-radius:999px;padding:2px 8px;font-weight:600;white-space:nowrap;">
+                            ${this.escape_value(file.document_role_label)}
+                       </span>`
+                    : "";
+
         return `
             <div class="archive-timeline-file ${is_deleted ? "is-deleted-file" : ""}">
                 <span class="archive-timeline-file-name">
                     ${this.escape_value(file_name)}
                 </span>
+
+                ${role_meta_html}
 
                 <span class="archive-timeline-file-badge ${badge_class}">
                     ${badge_text}

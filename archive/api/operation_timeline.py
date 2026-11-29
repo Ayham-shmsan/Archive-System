@@ -35,6 +35,7 @@ VALID_EVENT_TYPES = {
     "status_change",
     "attachment_added",
     "attachment_deleted",
+    "attachment_reclassified",
     "final_swift_added",
     "final_swift_deleted",
     "attachment_downloaded",
@@ -62,6 +63,9 @@ EVENT_TYPE_LABELS = {
 
     "attachment_deleted":
         "حذف مرفق",
+
+    "attachment_reclassified":
+        "تغيير تصنيف مرفق",
 
     "final_swift_added":
         "إرفاق السويفت النهائي",
@@ -589,6 +593,7 @@ def get_operation_timeline(
                         [
                             "incomplete_invoice_registered",
                             "incomplete_invoice_completed",
+                            "attachment_reclassified",
                         ],
                     ],
                 },

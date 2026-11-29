@@ -16,10 +16,15 @@ DOCUMENT_ROLE_INVOICE = (
     "invoice"
 )
 
+DOCUMENT_ROLE_PREVIOUS_NOTICE = (
+    "previous_notice"
+)
+
 
 VALID_DOCUMENT_ROLES = {
     DOCUMENT_ROLE_SHARED_ATTACHMENT,
     DOCUMENT_ROLE_INVOICE,
+    DOCUMENT_ROLE_PREVIOUS_NOTICE,
 }
 
 
@@ -163,17 +168,20 @@ class ArchiveOperationDocument(Document):
                 )
             )
 
-        file_name = cstr(
+        source_file_name = cstr(
             file_data.file_name
         ).strip()
 
         extension = (
-            Path(file_name)
+            Path(source_file_name)
             .suffix
             .lower()
+            or Path(cstr(self.file_name).strip()).suffix.lower()
+            or Path(file_url).suffix.lower()
         )
 
-        self.file_name = file_name
+        if not cstr(self.file_name).strip():
+            self.file_name = source_file_name
         self.file_extension = (
             extension or None
         )
@@ -207,31 +215,15 @@ class ArchiveOperationDocument(Document):
     def set_uniqueness_key(self):
         """
         قواعد عدم التكرار:
-
-        invoice:
-            فاتورة واحدة فقط لكل Group.
-
-        shared_attachment:
-            نفس محتوى الملف لا يمكن إضافته
-            مرتين لنفس Group.
-
-        قاعدة البيانات نفسها تحمي القاعدة
-        بواسطة unique index.
+        نفس محتوى الملف لا يمكن إضافته مرتين لنفس المجموعة (Group)
+        بغض النظر عن تصنيفه (فاتورة العملية أو إشعار سابق للعملية).
+        وبذلك يسمح بتعدد ملفات الفاتورة وتعدد ملفات الإشعار السابق ضمن حدود الإعدادات،
+        ويمنع تكرار نفس الملف بين الخانتين أو داخل نفس الخانة.
         """
 
         group_name = cstr(
             self.operation_group
         ).strip()
-
-        if (
-            self.document_role
-            == DOCUMENT_ROLE_INVOICE
-        ):
-            self.uniqueness_key = (
-                f"invoice:{group_name}"
-            )
-
-            return
 
         content_hash = cstr(
             self.content_hash

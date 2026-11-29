@@ -1849,6 +1849,116 @@ body[data-route="archive-operations"] .main-section > #body,
     padding: 6px;
 }
 
+.archive-operations-table.is-columns-merged .col-beneficiary-name {
+	width: 265px;
+}
+
+.archive-operations-table.is-columns-merged .col-beneficiary-bank {
+	width: 255px;
+}
+
+.archive-operations-table.is-columns-merged .col-sender-name {
+	width: 215px;
+}
+
+.archive-operations-table td.is-merged-cell {
+	padding-top: 6px;
+	padding-bottom: 6px;
+}
+
+.archive-operations-table .ao-merged-primary {
+	line-height: 1.35;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.archive-operations-table .ao-merged-sub {
+	margin-top: 2px;
+	font-size: 11.5px;
+	font-weight: 500;
+	color: #64748b;
+	line-height: 1.3;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.archive-operations-table .ao-ltr {
+	direction: ltr;
+	unicode-bidi: embed;
+	display: inline-block;
+	font-family:
+		"SFMono-Regular",
+		Consolas,
+		"Liberation Mono",
+		monospace;
+}
+
+.archive-operations-table .ao-merged-swift {
+	font-weight: 700;
+	color: #475569;
+}
+
+.archive-operations-page .ao-col-mode-badge {
+	display: inline-flex;
+	align-items: center;
+	padding: 1px 6px;
+	border-radius: 999px;
+	background: #dbeafe;
+	color: #1d4ed8;
+	font-size: 10.5px;
+	font-weight: 700;
+	line-height: 1.4;
+}
+
+.archive-operations-page .ao-col-layout-box {
+	padding: 4px 4px 10px;
+	margin-bottom: 6px;
+	border-bottom: 1px solid #e2e8f0;
+}
+
+.archive-operations-page .ao-col-layout-title {
+	font-size: 11.5px;
+	font-weight: 700;
+	color: #475569;
+	margin-bottom: 6px;
+	padding-inline: 2px;
+	text-align: right;
+}
+
+.archive-operations-page .ao-col-layout-switch {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 4px;
+	padding: 3px;
+	border-radius: 9px;
+	background: #f1f5f9;
+	border: 1px solid #e2e8f0;
+}
+
+.archive-operations-page .ao-col-layout-btn {
+	border: 0;
+	background: transparent;
+	color: #475569;
+	font-size: 12px;
+	font-weight: 700;
+	padding: 5px 8px;
+	border-radius: 7px;
+	cursor: pointer;
+	transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.archive-operations-page .ao-col-layout-btn:hover {
+	color: #0f172a;
+}
+
+.archive-operations-page .ao-col-layout-btn.is-active {
+	background: #ffffff;
+	color: #1d63ed;
+	box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
+}
+
 .archive-operations-page .archive-cards-popover-menu.is-columns-menu {
     right: 0;
     left: auto;

@@ -118,8 +118,20 @@ class OperationViewDialog {
 		this.pending_shared_files =
 			[];
 
-		this.shared_documents_limit =
+		this.reclassified_shared_document_roles =
+			new Map();
+
+		this._dragging_shared_item =
+			null;
+
+		this.invoice_documents_limit =
 			10;
+
+		this.previous_notice_documents_limit =
+			10;
+
+		this.shared_documents_limit =
+			20;
 
 
 		// ========================================================
@@ -810,10 +822,14 @@ class OperationViewDialog {
 
 
 	file_key(file) {
+		const raw = file && file.file ? file.file : file;
+		if (!raw) {
+			return "";
+		}
 		return [
-			file.name,
-			file.size,
-			file.lastModified,
+			raw.name,
+			raw.size,
+			raw.lastModified,
 		].join("::");
 	}
 
@@ -1039,12 +1055,28 @@ class OperationViewDialog {
 				|| []
 			);
 
+		this.invoice_documents_limit =
+			Number(
+				this.group
+					.invoice_documents_limit
+				|| 10
+			);
+
+		this.previous_notice_documents_limit =
+			Number(
+				this.group
+					.previous_notice_documents_limit
+				|| 10
+			);
 
 		this.shared_documents_limit =
 			Number(
 				this.group
 					.shared_documents_limit
-				|| 10
+				|| (
+					this.invoice_documents_limit
+					+ this.previous_notice_documents_limit
+				)
 			);
 
 		this.pending_shared_files =
@@ -1052,6 +1084,12 @@ class OperationViewDialog {
 
 		this.deleted_shared_document_names =
     		new Set();
+
+		this.reclassified_shared_document_roles =
+			new Map();
+
+		this._dragging_shared_item =
+			null;
 
 		// ========================================================
 		// Final Swift files
@@ -1266,6 +1304,15 @@ class OperationViewDialog {
 			) {
 				this.deleted_shared_document_names.clear();
 			}
+
+			if (
+				this.reclassified_shared_document_roles
+			) {
+				this.reclassified_shared_document_roles.clear();
+			}
+
+			this._dragging_shared_item =
+				null;
 
 
 			// ====================================================
@@ -1632,22 +1679,16 @@ class OperationViewDialog {
 												archive-shared-documents-help
 											"
 										>
-											الفاتورة، الإشعار السابق،
-											المستندات المشتركة والسويفت النهائي
+											${
+												this.permissions.can_manage_attachments
+													? "أرفق «فاتورة العملية» أو «إشعار سابق للعملية»، أو اسحب الملفات بين الخانتين لتعديل تصنيفها قبل الحفظ"
+													: "فاتورة العملية، الإشعار السابق للعملية، والسويفت النهائي"
+											}
 										</div>
 
 									</div>
 
 
-									<!--
-										عداد Shared Documents فقط.
-
-										Final Swift لا يدخل فيه.
-										dir=ltr يمنع RTL من إظهار:
-										10 / 0
-										بدلاً من:
-										0 / 10
-									-->
 									<div
 										class="archive-shared-documents-header-actions"
 										style="display:flex; align-items:center; gap:8px;"
@@ -1671,90 +1712,31 @@ class OperationViewDialog {
 											"
 											dir="ltr"
 										>
-											0 / 10
+											0 / 20
 										</div>
 									</div>
 
 								</div>
 
+								<div class="archive-doc-buckets-grid">
+									${this.render_shared_bucket_shell_html(
+										"invoice",
+										"فاتورة العملية",
+										"الفاتورة الأساسية والفواتير الجديدة"
+									)}
+									${this.render_shared_bucket_shell_html(
+										"previous_notice",
+										"إشعار سابق للعملية",
+										"الإشعارات السابقة والمستندات الملحقة"
+									)}
+								</div>
 
-								<!-- =================================
-									New Shared Documents
-
-									تظهر فقط لمن يملك صلاحية
-									إدارة المرفقات.
-
-									اختيار الملفات هنا Local فقط.
-									================================= -->
-
-								${
-									this.permissions
-										.can_manage_attachments
-										? `
-											<div
-												class="
-													archive-shared-documents-dropzone
-												"
-											>
-
-												<input
-													type="file"
-													class="
-														archive-shared-documents-input
-													"
-													accept="
-														application/pdf,
-														image/*,
-														application/msword,
-														application/vnd.openxmlformats-officedocument.wordprocessingml.document,
-														application/vnd.ms-excel,
-														application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,
-														.pdf,
-														.doc,
-														.docx,
-														.xls,
-														.xlsx
-													"
-													multiple
-													hidden
-												>
-
-
-												<div
-													class="archive-upload-icon"
-												>
-													＋
-												</div>
-
-
-												<div>
-
-													<div
-														class="archive-upload-title"
-													>
-														إضافة مستندات
-													</div>
-
-													<div
-														class="archive-upload-help"
-													>
-														اسحب الملفات هنا
-														أو اضغط للاختيار
-													</div>
-
-												</div>
-
-											</div>
-										`
-										: ""
-								}
-
-
-								<div
-									class="
-										archive-shared-documents-list
-									"
-								>
+								<div class="archive-final-swift-strip" hidden>
+									<div class="archive-final-swift-strip-title">
+										<span>السويفت النهائي</span>
+										<span style="font-weight:500;color:#64748b;">· خاص بهذا الجزء</span>
+									</div>
+									<div class="archive-final-swift-strip-list"></div>
 								</div>
 
 							</div>
@@ -1969,8 +1951,8 @@ class OperationViewDialog {
 					this.operation.name,
 					{
 						mode: "incomplete_invoice",
-						current_count: this.shared_documents.length,
-						max_files: this.shared_documents_limit,
+						current_count: this.get_bucket_effective_count("invoice"),
+						max_files: this.invoice_documents_limit,
 						on_saved: async () => {
 							await this.load_operation();
 							this.render();
@@ -5139,14 +5121,243 @@ class OperationViewDialog {
 	shared_file_key(
 			file
 		) {
+			const raw = file && file.file ? file.file : file;
+			if (!raw) {
+				return "";
+			}
 
 			return [
-				file.name,
-				file.size,
-				file.lastModified,
+				raw.name,
+				raw.size,
+				raw.lastModified,
 			].join(
 				"::"
 			);
+		}
+
+		normalize_shared_doc_role(role, is_new_invoice = false) {
+			const clean = String(role || "").trim().toLowerCase();
+			if (clean === "invoice") {
+				return "invoice";
+			}
+			if (clean === "previous_notice") {
+				return "previous_notice";
+			}
+			return is_new_invoice ? "invoice" : "previous_notice";
+		}
+
+		get_shared_doc_role_label(role) {
+			return role === "invoice"
+				? "فاتورة العملية"
+				: "إشعار سابق للعملية";
+		}
+
+		get_bucket_limit(role) {
+			return role === "invoice"
+				? Number(this.invoice_documents_limit || 10)
+				: Number(this.previous_notice_documents_limit || 10);
+		}
+
+		get_saved_doc_original_role(doc) {
+			return this.normalize_shared_doc_role(
+				doc?.document_role,
+				Boolean(doc?.is_new_invoice)
+			);
+		}
+
+		get_saved_doc_effective_role(doc) {
+			const orig = this.get_saved_doc_original_role(doc);
+			if (
+				doc?.name
+				&& this.reclassified_shared_document_roles?.has(doc.name)
+			) {
+				return this.reclassified_shared_document_roles.get(doc.name);
+			}
+			return orig;
+		}
+
+		get_bucket_effective_count(role) {
+			let count = 0;
+			for (const doc of this.shared_documents || []) {
+				if (this.deleted_shared_document_names?.has(doc.name)) {
+					continue;
+				}
+				if (this.get_saved_doc_effective_role(doc) === role) {
+					count += 1;
+				}
+			}
+			for (const entry of this.pending_shared_files || []) {
+				if (this.normalize_shared_doc_role(entry?.document_role) === role) {
+					count += 1;
+				}
+			}
+			return count;
+		}
+
+		get_reclassify_shared_documents_payload() {
+			const payload = [];
+			if (!this.reclassified_shared_document_roles?.size) {
+				return payload;
+			}
+			const docs_by_name = new Map(
+				(this.shared_documents || []).map((d) => [d.name, d])
+			);
+			for (const [doc_name, target_role] of this.reclassified_shared_document_roles.entries()) {
+				if (this.deleted_shared_document_names?.has(doc_name)) {
+					continue;
+				}
+				const doc = docs_by_name.get(doc_name);
+				if (!doc) {
+					continue;
+				}
+				if (this.get_saved_doc_original_role(doc) === target_role) {
+					continue;
+				}
+				payload.push({
+					name: doc_name,
+					document_role: target_role,
+				});
+			}
+			return payload;
+		}
+
+		render_shared_bucket_shell_html(role, title, subtitle) {
+			const limit = this.get_bucket_limit(role);
+			const icon_svg =
+				role === "invoice"
+					? `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>`
+					: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>`;
+			return `
+				<div
+					class="archive-doc-bucket archive-doc-bucket--${role}"
+					data-doc-role="${role}"
+				>
+					<div class="archive-doc-bucket-header">
+						<div class="archive-doc-bucket-title-wrap">
+							<span class="archive-doc-bucket-icon">${icon_svg}</span>
+							<div>
+								<div class="archive-doc-bucket-title">${this.escape_value(title)}</div>
+								<div class="archive-doc-bucket-subtitle">${this.escape_value(subtitle)}</div>
+							</div>
+						</div>
+						<div
+							class="archive-doc-bucket-counter"
+							data-role-counter="${role}"
+							dir="ltr"
+						>
+							0 / ${limit}
+						</div>
+					</div>
+
+					<div class="archive-doc-bucket-drop-hint">
+						⇄ أفلت هنا لنقل الملف إلى «${this.escape_value(title)}»
+					</div>
+
+					${
+						this.permissions.can_manage_attachments
+							? `
+								<div
+									class="archive-shared-documents-dropzone"
+									data-doc-role="${role}"
+								>
+									<input
+										type="file"
+										class="archive-shared-documents-input"
+										data-doc-role="${role}"
+										accept="application/pdf,image/*,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.pdf,.doc,.docx,.xls,.xlsx"
+										multiple
+										hidden
+									>
+									<div class="archive-upload-icon">＋</div>
+									<div>
+										<div class="archive-upload-title">إضافة إلى ${this.escape_value(title)}</div>
+										<div class="archive-upload-help">اسحب الملفات هنا أو اضغط للاختيار</div>
+									</div>
+								</div>
+							`
+							: ""
+					}
+
+					<div
+						class="archive-doc-bucket-list"
+						data-role-list="${role}"
+					></div>
+				</div>
+			`;
+		}
+
+		move_shared_item_to_role(item, target_role) {
+			if (!this.permissions.can_manage_attachments || !item) {
+				return;
+			}
+			const clean_target = this.normalize_shared_doc_role(target_role);
+
+			if (item.kind === "saved") {
+				const doc = (this.shared_documents || []).find(
+					(d) => d.name === item.id
+				);
+				if (!doc || this.deleted_shared_document_names?.has(doc.name)) {
+					return;
+				}
+				const orig_role = this.get_saved_doc_original_role(doc);
+				const cur_role = this.get_saved_doc_effective_role(doc);
+				if (cur_role === clean_target) {
+					return;
+				}
+				// Returning to original role (Undo) is always allowed even if legacy bucket is over limit
+				if (clean_target === orig_role) {
+					this.reclassified_shared_document_roles.delete(doc.name);
+					this.render_operation_documents();
+					return;
+				}
+				const target_limit = this.get_bucket_limit(clean_target);
+				const target_count = this.get_bucket_effective_count(clean_target);
+				if (target_count + 1 > target_limit) {
+					frappe.show_alert({
+						message: __(
+							`لا يمكن نقل الملف إلى «${this.get_shared_doc_role_label(clean_target)}»؛ الحد الأقصى المسموح به هو ${target_limit}.`
+						),
+						indicator: "orange",
+					});
+					return;
+				}
+				this.reclassified_shared_document_roles.set(doc.name, clean_target);
+				this.render_operation_documents();
+				return;
+			}
+
+			if (item.kind === "pending") {
+				const idx = Number(item.id);
+				const entry = this.pending_shared_files?.[idx];
+				if (!entry) {
+					return;
+				}
+				const cur_role = this.normalize_shared_doc_role(entry.document_role);
+				if (cur_role === clean_target) {
+					return;
+				}
+				const target_limit = this.get_bucket_limit(clean_target);
+				const target_count = this.get_bucket_effective_count(clean_target);
+				if (target_count + 1 > target_limit) {
+					frappe.show_alert({
+						message: __(
+							`لا يمكن نقل الملف إلى «${this.get_shared_doc_role_label(clean_target)}»؛ الحد الأقصى المسموح به هو ${target_limit}.`
+						),
+						indicator: "orange",
+					});
+					return;
+				}
+				entry.document_role = clean_target;
+				this.render_operation_documents();
+			}
+		}
+
+		undo_saved_doc_reclassify(doc_name) {
+			if (!doc_name || !this.reclassified_shared_document_roles?.has(doc_name)) {
+				return;
+			}
+			this.reclassified_shared_document_roles.delete(doc_name);
+			this.render_operation_documents();
 		}
 
 
@@ -5235,8 +5446,12 @@ class OperationViewDialog {
 
 
 		add_shared_files(
-			files
+			files,
+			target_role = "previous_notice"
 		) {
+			const clean_role = this.normalize_shared_doc_role(target_role);
+			const bucket_limit = this.get_bucket_limit(clean_role);
+			const bucket_label = this.get_shared_doc_role_label(clean_role);
 
 			const valid_files =
 				Array.from(
@@ -5309,9 +5524,9 @@ class OperationViewDialog {
 				}
 
 
-				const exists =
+				const existing_entry =
 					this.pending_shared_files
-						.some(
+						.find(
 							(item) =>
 								this.shared_file_key(
 									item
@@ -5321,47 +5536,27 @@ class OperationViewDialog {
 						);
 
 
-				if (exists) {
+				if (existing_entry) {
+					if (existing_entry.document_role !== clean_role) {
+						frappe.show_alert({
+							message: __(
+								`الملف «${file.name}» مضاف مسبقاً في «${this.get_shared_doc_role_label(existing_entry.document_role)}»؛ يمكنك سحبه مباشرة لتغيير تصنيفه.`
+							),
+							indicator: "orange",
+						});
+					}
 					continue;
 				}
 
 
-				/*
-				* المهم هنا:
-				*
-				* Existing Shared
-				* +
-				* Pending Shared
-				*
-				* فقط.
-				*
-				* Final Swift لا يدخل إطلاقاً.
-				*/
-				const pending_deleted_shared_count =
-					this.shared_documents.filter(
-						(document) =>
-							this.deleted_shared_document_names.has(
-								document.name
-							)
-					).length;
-
-
-				const total_after_add =
-					(
-						this.shared_documents.length
-						-
-						pending_deleted_shared_count
-					)
-					+
-					this.pending_shared_files.length
-					+
-					1;
+				const role_after_add =
+					this.get_bucket_effective_count(clean_role) + 1;
 
 
 				if (
-					total_after_add
+					role_after_add
 					>
-					this.shared_documents_limit
+					bucket_limit
 				) {
 
 					frappe.msgprint({
@@ -5372,7 +5567,7 @@ class OperationViewDialog {
 
 						message:
 							__(
-								`يمكن إرفاق ${this.shared_documents_limit} مستندات مشتركة كحد أقصى للعملية.`
+								`يمكن إرفاق ${bucket_limit} ملفات كحد أقصى في حقل «${bucket_label}».`
 							),
 
 						indicator:
@@ -5384,9 +5579,10 @@ class OperationViewDialog {
 				}
 
 
-				this.pending_shared_files.push(
-					file
-				);
+				this.pending_shared_files.push({
+					file,
+					document_role: clean_role,
+				});
 			}
 
 
@@ -5417,796 +5613,270 @@ class OperationViewDialog {
 				return;
 			}
 
-
-			const input =
-				this.$body.find(
-					".archive-shared-documents-input"
-				)[0];
-
-
-			const $dropzone =
-				this.$body.find(
-					".archive-shared-documents-dropzone"
-				);
-
-
-			if (
-				!input
-				||
-				!$dropzone.length
-			) {
+			const $panel =
+				this.$body.find(".archive-shared-documents-panel");
+			if (!$panel.length) {
 				return;
 			}
 
-
-			// ========================================================
-			// Click
-			// ========================================================
-
-			$dropzone
-				.off(
-					".archiveSharedDocumentsView"
-				)
-				.on(
-					"click.archiveSharedDocumentsView",
-					() => {
-
-						input.click();
-					}
+			$panel.find(".archive-doc-bucket[data-doc-role]").each((_, bucketEl) => {
+				const $bucket = $(bucketEl);
+				const role = this.normalize_shared_doc_role(
+					$bucket.attr("data-doc-role")
 				);
+				const $dropzone = $bucket.find(".archive-shared-documents-dropzone");
+				const input = $bucket.find(".archive-shared-documents-input")[0];
 
+				if (input && $dropzone.length) {
+					$dropzone
+						.off(".archiveSharedDocumentsView")
+						.on("click.archiveSharedDocumentsView", () => {
+							input.click();
+						});
 
-			// ========================================================
-			// File picker
-			// ========================================================
+					$(input)
+						.off(".archiveSharedDocumentsView")
+						.on("change.archiveSharedDocumentsView", () => {
+							const files = Array.from(input.files || []);
+							if (files.length) {
+								this.add_shared_files(files, role);
+							}
+							input.value = "";
+						});
+				}
 
-			$(input)
-				.off(
-					".archiveSharedDocumentsView"
-				)
-				.on(
-					"change.archiveSharedDocumentsView",
-					() => {
-
-						const files =
-							Array.from(
-								input.files
-								|| []
-							);
-
-
-						if (files.length) {
-
-							this.add_shared_files(
-								files
-							);
+				$bucket
+					.off(".archiveSharedBucketDnd")
+					.on("dragover.archiveSharedBucketDnd", (event) => {
+						const dt = event.originalEvent?.dataTransfer;
+						if (this._dragging_shared_item) {
+							if (this._dragging_shared_item.source_role !== role) {
+								event.preventDefault();
+								event.stopPropagation();
+								if (dt) dt.dropEffect = "move";
+								$bucket.addClass("is-drag-over-internal");
+							}
+							return;
 						}
-
-
-						/*
-						* يسمح باختيار نفس الملف
-						* مرة ثانية بعد إزالته.
-						*/
-						input.value =
-							"";
-					}
-				);
-
-
-			// ========================================================
-			// Drag over
-			// ========================================================
-
-			$dropzone
-				.on(
-					"dragover.archiveSharedDocumentsView",
-					(event) => {
-
+						const has_files =
+							dt
+							&& Array.from(dt.types || []).includes("Files");
+						if (has_files) {
+							event.preventDefault();
+							event.stopPropagation();
+							if (dt) dt.dropEffect = "copy";
+							$bucket.addClass("is-drag-over-files");
+							$dropzone.addClass("is-dragging");
+						}
+					})
+					.on("dragleave.archiveSharedBucketDnd", (event) => {
+						const related = event.originalEvent?.relatedTarget;
+						if (related && bucketEl.contains(related)) {
+							return;
+						}
+						$bucket.removeClass("is-drag-over-internal is-drag-over-files");
+						$dropzone.removeClass("is-dragging");
+					})
+					.on("drop.archiveSharedBucketDnd", (event) => {
 						event.preventDefault();
-
 						event.stopPropagation();
+						$bucket.removeClass("is-drag-over-internal is-drag-over-files");
+						$dropzone.removeClass("is-dragging");
 
-
-						$dropzone.addClass(
-							"is-dragging"
-						);
-					}
-				);
-
-
-			// ========================================================
-			// Drag leave
-			// ========================================================
-
-			$dropzone
-				.on(
-					"dragleave.archiveSharedDocumentsView",
-					(event) => {
-
-						event.preventDefault();
-
-						event.stopPropagation();
-
-
-						$dropzone.removeClass(
-							"is-dragging"
-						);
-					}
-				);
-
-
-			// ========================================================
-			// Drop
-			// ========================================================
-
-			$dropzone
-				.on(
-					"drop.archiveSharedDocumentsView",
-					(event) => {
-
-						event.preventDefault();
-
-						event.stopPropagation();
-
-
-						$dropzone.removeClass(
-							"is-dragging"
-						);
-
-
-						const files =
-							Array.from(
-								event
-									.originalEvent
-									.dataTransfer
-									.files
-								|| []
-							);
-
-
-						if (!files.length) {
+						if (this._dragging_shared_item) {
+							const dragged = this._dragging_shared_item;
+							this._dragging_shared_item = null;
+							$panel.find(".archive-doc-card.is-dragging-card").removeClass("is-dragging-card");
+							this.move_shared_item_to_role(dragged, role);
 							return;
 						}
 
-
-						this.add_shared_files(
-							files
+						const files = Array.from(
+							event.originalEvent?.dataTransfer?.files || []
 						);
-					}
-				);
+						if (files.length) {
+							this.add_shared_files(files, role);
+						}
+					});
+			});
 		}
 
 	
 	render_operation_documents() {
-
-		const $list =
-			this.$body.find(
-				".archive-shared-documents-list"
-			);
-
-
-		// ========================================================
-		// Existing Shared Documents
-		//
-		// Group-level.
-		// ========================================================
-
-		const shared_documents =
-			Array.from(
-				this.shared_documents
-				|| []
-			);
-
-
-		// ========================================================
-		// Pending Shared Documents
-		//
-		// Local Browser Files only.
-		// ========================================================
-
-		const pending_shared_files =
-			Array.from(
-				this.pending_shared_files
-				|| []
-			);
-
-
-		// ========================================================
-		// Final Swift
-		//
-		// Part-level.
-		// ========================================================
-
-		const final_swift_files =
-			Array.from(
-				this.final_swift_files
-				|| []
-			);
-
-
-		// ========================================================
-		// Shared counter
-		//
-		// Existing Shared
-		// +
-		// Pending Shared
-		//
-		// Final Swift لا يدخل إطلاقاً.
-		// ========================================================
-
-		const pending_deleted_shared_count =
-			shared_documents.filter(
-				(document) =>
-					this.deleted_shared_document_names.has(
-						document.name
-					)
-			).length;
-
-
-		const shared_count =
-			(
-				shared_documents.length
-				-
-				pending_deleted_shared_count
-			)
-			+
-			pending_shared_files.length;
-
-
-		const shared_limit =
-			Number(
-				this.shared_documents_limit
-				|| 10
-			);
-
-
-		this.$body
-			.find(
-				".archive-shared-documents-counter"
-			)
-			.text(
-				`${shared_count} / ${shared_limit}`
-			);
-
-
-		// ========================================================
-		// Nothing to display
-		// ========================================================
-
-		if (
-			!shared_documents.length
-			&&
-			!pending_shared_files.length
-			&&
-			!final_swift_files.length
-		) {
-
-			$list.html(`
-				<div
-					class="archive-no-attachments"
-				>
-					لا توجد مستندات مضافة لهذه العملية
-				</div>
-			`);
-
-
+		const $panel =
+			this.$body.find(".archive-shared-documents-panel");
+		if (!$panel.length) {
 			return;
 		}
 
+		const shared_documents = Array.from(this.shared_documents || []);
+		const pending_shared_files = Array.from(this.pending_shared_files || []);
+		const final_swift_files = Array.from(this.final_swift_files || []);
+		const can_manage = Boolean(this.permissions.can_manage_attachments);
 
-		const rows =
-			[];
+		const invoice_count = this.get_bucket_effective_count("invoice");
+		const prev_count = this.get_bucket_effective_count("previous_notice");
+		const invoice_limit = this.get_bucket_limit("invoice");
+		const prev_limit = this.get_bucket_limit("previous_notice");
+		const total_count = invoice_count + prev_count;
+		const total_limit = invoice_limit + prev_limit;
 
+		$panel
+			.find(".archive-shared-documents-counter")
+			.text(`${total_count} / ${total_limit}`);
 
-		// ========================================================
-		// Persisted Shared Documents
-		// ========================================================
+		const $inv_counter = $panel.find('[data-role-counter="invoice"]');
+		$inv_counter
+			.text(`${invoice_count} / ${invoice_limit}`)
+			.toggleClass("is-over-limit", invoice_count > invoice_limit);
 
-		shared_documents.forEach(
-			(document) => {
+		const $prev_counter = $panel.find('[data-role-counter="previous_notice"]');
+		$prev_counter
+			.text(`${prev_count} / ${prev_limit}`)
+			.toggleClass("is-over-limit", prev_count > prev_limit);
 
-				const file_url =
-					document.file
-					|| "";
+		const buckets = {
+			invoice: [],
+			previous_notice: [],
+		};
 
+		shared_documents.forEach((document) => {
+			const file_url = document.file || "";
+			const file_name =
+				document.file_name || this.get_file_name(file_url);
+			const extension = this.file_extension(file_name);
+			const pending_delete =
+				this.deleted_shared_document_names.has(document.name);
+			const orig_role = this.get_saved_doc_original_role(document);
+			const eff_role = pending_delete
+				? orig_role
+				: this.get_saved_doc_effective_role(document);
+			const is_pending_move = !pending_delete && eff_role !== orig_role;
+			const other_role =
+				eff_role === "invoice" ? "previous_notice" : "invoice";
+			const move_btn_label =
+				other_role === "invoice" ? "⇄ فاتورة" : "⇄ إشعار سابق";
+			const draggable_attr =
+				can_manage && !pending_delete ? 'draggable="true"' : "";
 
-				const file_name =
-					document.file_name
-					||
-					this.get_file_name(
-						file_url
-					);
+			const card_classes = [
+				"archive-attachment-item",
+				"archive-existing-document",
+				"archive-doc-card",
+				can_manage && !pending_delete ? "is-draggable" : "",
+				is_pending_move ? "is-pending-reclassify" : "",
+				pending_delete ? "is-pending-delete" : "",
+			]
+				.filter(Boolean)
+				.join(" ");
 
-
-				const extension =
-					this.file_extension(
-						file_name
-					);
-				const pending_delete =
-					this.deleted_shared_document_names.has(
-						document.name
-					);
-
-
-				const document_label =
-					document.document_role
-					=== "invoice"
-						? "فاتورة مشتركة"
-						: "مستند مشترك";
-
-
-				rows.push(`
-					<div
-						class="
-							archive-attachment-item
-							archive-existing-document
-						"
-					>
-
-						<div
-							class="archive-file-info"
-						>
-
+			buckets[eff_role].push(`
+				<div
+					class="${card_classes}"
+					${draggable_attr}
+					data-drag-kind="saved"
+					data-drag-id="${this.escape_attribute(document.name)}"
+					data-source-role="${eff_role}"
+				>
+					<div class="archive-file-info">
+						${
+							can_manage && !pending_delete
+								? `<span class="archive-doc-drag-handle" title="${__("اسحب لنقل الملف إلى الخانة الأخرى")}">⋮⋮</span>`
+								: ""
+						}
+						<div class="archive-file-icon">${this.escape_value(extension)}</div>
+						<div>
 							<div
-								class="archive-file-icon"
+								class="archive-file-name"
+								title="${this.escape_attribute(file_name)}"
 							>
-								${this.escape_value(
-									extension
-								)}
+								${this.escape_value(file_name)}
 							</div>
-
-
-							<div>
-
-								<div
-									class="archive-file-name"
-								>
-									${this.escape_value(
-										file_name
-									)}
-								</div>
-
-
-								<div
-									class="archive-file-size"
-								>
-									${this.escape_value(
-										document_label
-									)}
-									·
-									محفوظ
-								</div>
-
+							<div class="archive-file-size">
+								${this.escape_value(this.get_shared_doc_role_label(eff_role))} · ${is_pending_move ? "سيُعاد تسميته تلقائياً عند الحفظ" : "محفوظ"}
 							</div>
-
 						</div>
-
-
-						<div
-							class="
-								archive-attachment-actions
-							"
-						>
-							${
-								document.is_new_invoice
-									? `
-										<span
-											class="
-												archive-existing-badge
-												archive-new-invoice-badge
-											"
-										>
-											فاتورة جديدة
-										</span>
-									`
-									: ""
-							}
-							${
-								pending_delete
-									? `
-										<span
-											class="text-danger"
-										>
-											سيتم الحذف عند الحفظ
-										</span>
-									`
-									: `
-										<span
-											class="
-												archive-existing-badge
-											"
-										>
-											✓ محفوظ
-										</span>
-									`
-							}
-
-
-							${
-								file_url
-								&&
-								this.permissions
-									.can_preview_attachments
-									? `
-										<button
-											type="button"
-											class="
-												btn
-												btn-default
-												btn-sm
-												archive-preview-shared-document
-											"
-											data-shared-document-name="${this.escape_attribute(
-												document.name
-											)}"
-										>
-											${frappe.utils.icon(
-												"view",
-												"sm"
-											)}
-
-											<span>
-												عرض
-											</span>
-										</button>
-									`
-									: ""
-							}
-
-							${
-								file_url
-									? `
-										<button
-											type="button"
-											class="
-												btn
-												btn-default
-												btn-sm
-												archive-download-shared-document
-											"
-											data-shared-document-name="${this.escape_attribute(
-												document.name
-											)}"
-										>
-											${frappe.utils.icon(
-												"download",
-												"sm"
-											)}
-
-											<span>
-												تنزيل
-											</span>
-										</button>
-									`
-									: ""
-							}
-
-
-							${
-								this.permissions
-									.can_manage_attachments
-									? (
-										pending_delete
-											? `
-												<button
-													type="button"
-													class="
-														btn
-														btn-default
-														btn-sm
-														archive-undo-shared-document-delete
-													"
-													data-shared-document-name="${this.escape_attribute(
-														document.name
-													)}"
-												>
-													تراجع
-												</button>
-											`
-											: `
-												<button
-													type="button"
-													class="
-														btn
-														btn-default
-														btn-sm
-														archive-mark-shared-document-delete
-													"
-													data-shared-document-name="${this.escape_attribute(
-														document.name
-													)}"
-												>
-													إزالة
-												</button>
-											`
-									)
-									: ""
-							}
-
-						
-
-
-
-						</div>
-
 					</div>
-				`);
-			}
-		);
 
-
-		// ========================================================
-		// Pending Shared Documents
-		// ========================================================
-
-		pending_shared_files.forEach(
-			(
-				file,
-				index
-			) => {
-
-				rows.push(`
-					<div
-						class="
-							archive-attachment-item
-							archive-pending-document
-						"
-					>
-
-						<div
-							class="archive-file-info"
-						>
-
-							<div
-								class="archive-file-icon"
-							>
-								${this.escape_value(
-									this.file_extension(
-										file.name
-									)
-								)}
-							</div>
-
-
-							<div>
-
-								<div
-									class="archive-file-name"
-								>
-									${this.escape_value(
-										file.name
-									)}
-								</div>
-
-
-								<div
-									class="archive-file-size"
-								>
-									${this.escape_value(
-										this.format_size(
-											file.size
-										)
-									)}
-									·
-									مستند مشترك جديد
-									·
-									بانتظار الحفظ
-								</div>
-
-							</div>
-
-						</div>
-
-
-						<div
-							class="
-								archive-attachment-actions
-							"
-						>
-
-							<button
-								type="button"
-								class="
-									btn
-									btn-default
-									btn-sm
-									archive-remove-pending-shared
-								"
-								data-index="${index}"
-							>
-								إزالة
-							</button>
-
-						</div>
-
-					</div>
-				`);
-			}
-		);
-
-
-		// ========================================================
-		// Final Swift
-		//
-		// يظهر في نفس الصندوق بصرياً.
-		//
-		// لكنه:
-		// - Part-specific
-		// - لا يدخل في Shared counter
-		// - لا يستخدم pending_shared_files
-		// ========================================================
-
-		final_swift_files.forEach(
-			(file) => {
-
-				const file_url =
-					file.file
-					|| "";
-
-
-				const file_name =
-					file.file_name
-					||
-					this.get_file_name(
-						file_url
-					);
-
-
-				const extension =
-					this.file_extension(
-						file_name
-					);
-				
-				const pending_delete =
-					this.deleted_attachment_names.has(
-						file.name
-					);
-
-
-				rows.push(`
-					<div
-						class="
-							archive-attachment-item
-							archive-existing-document
-							archive-final-swift-document
-						"
-					>
-
-						<div
-							class="archive-file-info"
-						>
-
-							<div
-								class="archive-file-icon"
-							>
-								${this.escape_value(
-									extension
-								)}
-							</div>
-
-
-							<div>
-
-								<div
-									class="archive-file-name"
-								>
-									${this.escape_value(
-										file_name
-									)}
-								</div>
-
-
-								<div
-									class="archive-file-size"
-								>
-									السويفت النهائي
-									·
-									خاص بهذا الجزء
-								</div>
-
-							</div>
-
-						</div>
-
-
-						<div
-							class="
-								archive-attachment-actions
-							"
-						>
-
-							<span
-								class="
-									archive-existing-badge
-								"
-							>
-								سويفت نهائي
-							</span>
-
-
-							${
-								file_url
-								&&
-								this.permissions
-									.can_preview_attachments
-									? `
-										<button
-											type="button"
-											class="
-												btn
-												btn-default
-												btn-sm
-												archive-preview-attachment
-											"
-											data-attachment-name="${this.escape_attribute(
-												file.name
-											)}"
-										>
-											${frappe.utils.icon(
-												"view",
-												"sm"
-											)}
-
-											<span>
-												عرض
-											</span>
-										</button>
-									`
-									: ""
-							}
-							${
-								file_url
-								&&
-								this.permissions
-									.can_manage_attachments
-									? `
-										<button
-											type="button"
-											class="
-												btn
-												btn-default
-												btn-sm
-												archive-download-attachment
-											"
-											data-attachment-name="${this.escape_attribute(
-												file.name
-											)}"
-										>
-											${frappe.utils.icon(
-												"download",
-												"sm"
-											)}
-
-											<span>
-												تنزيل
-											</span>
-										</button>
-									`
-									: ""
-							}
-							${
-							this.permissions
-								.can_manage_attachments
+					<div class="archive-attachment-actions">
+						${
+							document.is_new_invoice
+								? `<span class="archive-existing-badge archive-new-invoice-badge">فاتورة جديدة</span>`
+								: ""
+						}
+						${
+							pending_delete
+								? `<span class="text-danger" style="font-weight:700;">سيتم الحذف عند الحفظ</span>`
+								: is_pending_move
+									? `<span class="archive-existing-badge archive-pending-move-badge" title="${this.escape_attribute(`سيُنقل من ${this.get_shared_doc_role_label(orig_role)} إلى ${this.get_shared_doc_role_label(eff_role)} ويُعاد تسميته تلقائياً عند الحفظ`)}">⇄ سيُنقل عند الحفظ</span>`
+									: `<span class="archive-existing-badge">✓ محفوظ</span>`
+						}
+						${
+							file_url && this.permissions.can_preview_attachments
+								? `
+									<button
+										type="button"
+										class="btn btn-default btn-sm archive-preview-shared-document"
+										data-shared-document-name="${this.escape_attribute(document.name)}"
+									>
+										${frappe.utils.icon("view", "sm")}
+										<span>عرض</span>
+									</button>
+								`
+								: ""
+						}
+						${
+							file_url
+								? `
+									<button
+										type="button"
+										class="btn btn-default btn-sm archive-download-shared-document"
+										data-shared-document-name="${this.escape_attribute(document.name)}"
+									>
+										${frappe.utils.icon("download", "sm")}
+										<span>تنزيل</span>
+									</button>
+								`
+								: ""
+						}
+						${
+							can_manage && !pending_delete
+								? (
+									is_pending_move
+										? `
+											<button
+												type="button"
+												class="btn btn-default btn-sm archive-doc-undo-move-btn archive-undo-shared-reclassify"
+												data-shared-document-name="${this.escape_attribute(document.name)}"
+												title="${__("التراجع عن نقل التصنيف")}"
+											>
+												تراجع عن النقل
+											</button>
+										`
+										: `
+											<button
+												type="button"
+												class="btn btn-default btn-sm archive-doc-quick-move-btn archive-quick-move-shared-doc"
+												data-drag-kind="saved"
+												data-drag-id="${this.escape_attribute(document.name)}"
+												data-target-role="${other_role}"
+												title="${this.escape_attribute(`نقل إلى ${this.get_shared_doc_role_label(other_role)}`)}"
+											>
+												${move_btn_label}
+											</button>
+										`
+								)
+								: ""
+						}
+						${
+							can_manage
 								? (
 									pending_delete
 										? `
-											<span
-												class="text-danger"
-											>
-												سيتم الحذف عند الحفظ
-											</span>
-
 											<button
 												type="button"
-												class="
-													btn
-													btn-default
-													btn-sm
-													archive-undo-final-swift-delete
-												"
-												data-attachment-name="${this.escape_attribute(
-													file.name
-												)}"
+												class="btn btn-default btn-sm archive-undo-shared-document-delete"
+												data-shared-document-name="${this.escape_attribute(document.name)}"
 											>
 												تراجع
 											</button>
@@ -6214,15 +5884,8 @@ class OperationViewDialog {
 										: `
 											<button
 												type="button"
-												class="
-													btn
-													btn-default
-													btn-sm
-													archive-mark-final-swift-delete
-												"
-												data-attachment-name="${this.escape_attribute(
-													file.name
-												)}"
+												class="btn btn-default btn-sm archive-mark-shared-document-delete"
+												data-shared-document-name="${this.escape_attribute(document.name)}"
 											>
 												إزالة
 											</button>
@@ -6230,295 +5893,323 @@ class OperationViewDialog {
 								)
 								: ""
 						}
+					</div>
+				</div>
+			`);
+		});
 
+		pending_shared_files.forEach((entry, index) => {
+			const file = entry?.file || entry;
+			if (!file) {
+				return;
+			}
+			const eff_role = this.normalize_shared_doc_role(entry?.document_role);
+			const other_role =
+				eff_role === "invoice" ? "previous_notice" : "invoice";
+			const move_btn_label =
+				other_role === "invoice" ? "⇄ فاتورة" : "⇄ إشعار سابق";
+			const draggable_attr = can_manage ? 'draggable="true"' : "";
+
+			buckets[eff_role].push(`
+				<div
+					class="archive-attachment-item archive-pending-document archive-doc-card ${can_manage ? "is-draggable" : ""}"
+					${draggable_attr}
+					data-drag-kind="pending"
+					data-drag-id="${index}"
+					data-source-role="${eff_role}"
+				>
+					<div class="archive-file-info">
+						${
+							can_manage
+								? `<span class="archive-doc-drag-handle" title="${__("اسحب لنقل الملف إلى الخانة الأخرى")}">⋮⋮</span>`
+								: ""
+						}
+						<div class="archive-file-icon">${this.escape_value(this.file_extension(file.name))}</div>
+						<div>
+							<div
+								class="archive-file-name"
+								title="${this.escape_attribute(file.name)}"
+							>
+								${this.escape_value(file.name)}
+							</div>
+							<div class="archive-file-size">
+								${this.escape_value(this.format_size(file.size))} · ${this.escape_value(this.get_shared_doc_role_label(eff_role))} · بانتظار الحفظ
+							</div>
 						</div>
+					</div>
 
+					<div class="archive-attachment-actions">
+						<span class="archive-existing-badge archive-pending-new-badge">جديد</span>
+						${
+							can_manage
+								? `
+									<button
+										type="button"
+										class="btn btn-default btn-sm archive-doc-quick-move-btn archive-quick-move-shared-doc"
+										data-drag-kind="pending"
+										data-drag-id="${index}"
+										data-target-role="${other_role}"
+										title="${this.escape_attribute(`نقل إلى ${this.get_shared_doc_role_label(other_role)}`)}"
+									>
+										${move_btn_label}
+									</button>
+								`
+								: ""
+						}
+						<button
+							type="button"
+							class="btn btn-default btn-sm archive-remove-pending-shared"
+							data-index="${index}"
+						>
+							إزالة
+						</button>
+					</div>
+				</div>
+			`);
+		});
+
+		for (const role of ["invoice", "previous_notice"]) {
+			const $bucket_list = $panel.find(`[data-role-list="${role}"]`);
+			if (!buckets[role].length) {
+				$bucket_list.html(`
+					<div class="archive-doc-bucket-empty">
+						${
+							role === "invoice"
+								? "لا توجد ملفات في فاتورة العملية"
+								: "لا توجد ملفات في إشعار سابق للعملية"
+						}
 					</div>
 				`);
+			} else {
+				$bucket_list.html(buckets[role].join(""));
 			}
-		);
+		}
 
+		// Final Swift Strip (Part-specific, never mixed inside invoice/previous_notice buckets)
+		const $swift_strip = $panel.find(".archive-final-swift-strip");
+		const $swift_list = $panel.find(".archive-final-swift-strip-list");
+		if (!final_swift_files.length) {
+			$swift_strip.prop("hidden", true);
+			$swift_list.empty();
+		} else {
+			$swift_strip.prop("hidden", false);
+			const swift_rows = [];
+			final_swift_files.forEach((file) => {
+				const file_url = file.file || "";
+				const file_name = file.file_name || this.get_file_name(file_url);
+				const extension = this.file_extension(file_name);
+				const pending_delete = this.deleted_attachment_names.has(file.name);
 
-		$list.html(
-			rows.join("")
-		);
+				swift_rows.push(`
+					<div class="archive-attachment-item archive-existing-document archive-final-swift-document">
+						<div class="archive-file-info">
+							<div class="archive-file-icon">${this.escape_value(extension)}</div>
+							<div>
+								<div class="archive-file-name">${this.escape_value(file_name)}</div>
+								<div class="archive-file-size">السويفت النهائي · خاص بهذا الجزء</div>
+							</div>
+						</div>
+						<div class="archive-attachment-actions">
+							<span class="archive-existing-badge">سويفت نهائي</span>
+							${
+								file_url && this.permissions.can_preview_attachments
+									? `
+										<button
+											type="button"
+											class="btn btn-default btn-sm archive-preview-attachment"
+											data-attachment-name="${this.escape_attribute(file.name)}"
+										>
+											${frappe.utils.icon("view", "sm")}
+											<span>عرض</span>
+										</button>
+									`
+									: ""
+							}
+							${
+								file_url && this.permissions.can_manage_attachments
+									? `
+										<button
+											type="button"
+											class="btn btn-default btn-sm archive-download-attachment"
+											data-attachment-name="${this.escape_attribute(file.name)}"
+										>
+											${frappe.utils.icon("download", "sm")}
+											<span>تنزيل</span>
+										</button>
+									`
+									: ""
+							}
+							${
+								this.permissions.can_manage_attachments
+									? (
+										pending_delete
+											? `
+												<span class="text-danger">سيتم الحذف عند الحفظ</span>
+												<button
+													type="button"
+													class="btn btn-default btn-sm archive-undo-final-swift-delete"
+													data-attachment-name="${this.escape_attribute(file.name)}"
+												>
+													تراجع
+												</button>
+											`
+											: `
+												<button
+													type="button"
+													class="btn btn-default btn-sm archive-mark-final-swift-delete"
+													data-attachment-name="${this.escape_attribute(file.name)}"
+												>
+													إزالة
+												</button>
+											`
+									)
+									: ""
+							}
+						</div>
+					</div>
+				`);
+			});
+			$swift_list.html(swift_rows.join(""));
+		}
 
-
-		// ========================================================
-		// Remove Pending Shared Document
-		// ========================================================
-
-		$list
-			.find(
-				".archive-remove-pending-shared"
-				)
-				.off(
-				".archiveSharedDocumentsView"
-				)
-				.on(
-				"click.archiveSharedDocumentsView",
-				(event) => {
-
-					const index =
-						Number(
-							$(
-								event.currentTarget
-							).data(
-								"index"
-							)
-						);
-
-
-					this.remove_pending_shared_file(
-						index
-					);
+		// Drag handlers on cards
+		$panel
+			.find('.archive-doc-card[draggable="true"]')
+			.off(".archiveSharedCardDnd")
+			.on("dragstart.archiveSharedCardDnd", (event) => {
+				const $card = $(event.currentTarget);
+				const kind = $card.attr("data-drag-kind");
+				const id = $card.attr("data-drag-id");
+				const source_role = $card.attr("data-source-role");
+				this._dragging_shared_item = { kind, id, source_role };
+				$card.addClass("is-dragging-card");
+				const dt = event.originalEvent?.dataTransfer;
+				if (dt) {
+					dt.effectAllowed = "move";
+					try {
+						dt.setData("text/plain", JSON.stringify(this._dragging_shared_item));
+					} catch (e) {
+						// ignore
+					}
 				}
-			);
-		
+			})
+			.on("dragend.archiveSharedCardDnd", (event) => {
+				$(event.currentTarget).removeClass("is-dragging-card");
+				this._dragging_shared_item = null;
+				$panel
+					.find(".archive-doc-bucket")
+					.removeClass("is-drag-over-internal is-drag-over-files");
+				$panel.find(".archive-shared-documents-dropzone").removeClass("is-dragging");
+			});
 
-		// ========================================================
-// Mark persisted Shared Document for deletion
-//
-// حذف محلي فقط.
-// لا يتم حذف أي شيء من السيرفر هنا.
-// ========================================================
-
-$list
-    .find(
-        ".archive-mark-shared-document-delete"
-    )
-    .off(
-        ".archiveSharedDocumentPendingDelete"
-    )
-    .on(
-        "click.archiveSharedDocumentPendingDelete",
-        (event) => {
-
-            const document_name =
-                $(
-                    event.currentTarget
-                ).attr(
-                    "data-shared-document-name"
-                );
-
-
-            if (!document_name) {
-                return;
-            }
-
-
-            this.deleted_shared_document_names.add(
-                document_name
-            );
-
-
-            this.render_operation_documents();
-        }
-    );
-
-
-// ========================================================
-// Undo persisted Shared Document deletion
-// ========================================================
-
-$list
-    .find(
-        ".archive-undo-shared-document-delete"
-    )
-    .off(
-        ".archiveSharedDocumentPendingDelete"
-    )
-    .on(
-        "click.archiveSharedDocumentPendingDelete",
-        (event) => {
-
-            const document_name =
-                $(
-                    event.currentTarget
-                ).attr(
-                    "data-shared-document-name"
-                );
-
-
-            if (!document_name) {
-                return;
-            }
-
-
-            this.deleted_shared_document_names.delete(
-                document_name
-            );
-
-
-            this.render_operation_documents();
-        }
-    );
-
-
-		// ========================================================
-// Mark Final Swift for deletion
-//
-// لا يوجد حذف Backend هنا.
-// الحذف الفعلي سيتم فقط عند Save.
-// ========================================================
-
-$list
-    .find(
-        ".archive-mark-final-swift-delete"
-    )
-    .off(
-        ".archiveFinalSwiftPendingDelete"
-    )
-    .on(
-        "click.archiveFinalSwiftPendingDelete",
-        (event) => {
-
-            const attachment_name =
-                $(
-                    event.currentTarget
-                ).attr(
-                    "data-attachment-name"
-                );
-
-
-            if (!attachment_name) {
-                return;
-            }
-
-
-            this.deleted_attachment_names.add(
-                attachment_name
-            );
-
-
-            this.render_operation_documents();
-        }
-    );
-
-
-	// ========================================================
-	// Undo Final Swift deletion
-	// ========================================================
-
-	$list
-		.find(
-			".archive-undo-final-swift-delete"
-		)
-		.off(
-			".archiveFinalSwiftPendingDelete"
-		)
-		.on(
-			"click.archiveFinalSwiftPendingDelete",
-			(event) => {
-
-				const attachment_name =
-					$(
-						event.currentTarget
-					).attr(
-						"data-attachment-name"
-					);
-
-
-				if (!attachment_name) {
-					return;
-				}
-
-
-				this.deleted_attachment_names.delete(
-					attachment_name
+		// Quick Move button
+		$panel
+			.find(".archive-quick-move-shared-doc")
+			.off(".archiveSharedQuickMove")
+			.on("click.archiveSharedQuickMove", (event) => {
+				const $btn = $(event.currentTarget);
+				this.move_shared_item_to_role(
+					{
+						kind: $btn.attr("data-drag-kind"),
+						id: $btn.attr("data-drag-id"),
+					},
+					$btn.attr("data-target-role")
 				);
+			});
 
+		// Undo Reclassify button
+		$panel
+			.find(".archive-undo-shared-reclassify")
+			.off(".archiveSharedQuickMove")
+			.on("click.archiveSharedQuickMove", (event) => {
+				const doc_name = $(event.currentTarget).attr("data-shared-document-name");
+				this.undo_saved_doc_reclassify(doc_name);
+			});
 
+		// Remove Pending Shared Document
+		$panel
+			.find(".archive-remove-pending-shared")
+			.off(".archiveSharedDocumentsView")
+			.on("click.archiveSharedDocumentsView", (event) => {
+				const index = Number($(event.currentTarget).data("index"));
+				this.remove_pending_shared_file(index);
+			});
+
+		// Mark persisted Shared Document for deletion
+		$panel
+			.find(".archive-mark-shared-document-delete")
+			.off(".archiveSharedDocumentPendingDelete")
+			.on("click.archiveSharedDocumentPendingDelete", (event) => {
+				const document_name = $(event.currentTarget).attr(
+					"data-shared-document-name"
+				);
+				if (!document_name) return;
+				this.deleted_shared_document_names.add(document_name);
+				this.reclassified_shared_document_roles.delete(document_name);
 				this.render_operation_documents();
-			}
-		);
+			});
 
-		// ========================================================
-		// Remove persisted Shared Document
-		// ========================================================
+		// Undo persisted Shared Document deletion
+		$panel
+			.find(".archive-undo-shared-document-delete")
+			.off(".archiveSharedDocumentPendingDelete")
+			.on("click.archiveSharedDocumentPendingDelete", (event) => {
+				const document_name = $(event.currentTarget).attr(
+					"data-shared-document-name"
+				);
+				if (!document_name) return;
+				this.deleted_shared_document_names.delete(document_name);
+				this.render_operation_documents();
+			});
 
-		$list
-			.find(
-				".archive-remove-shared-document"
-			)
-			.off(
-				".archiveRemoveOperationDocument"
-			)
-			.on(
-				"click.archiveRemoveOperationDocument",
-				(event) => {
+		// Mark Final Swift for deletion
+		$panel
+			.find(".archive-mark-final-swift-delete")
+			.off(".archiveFinalSwiftPendingDelete")
+			.on("click.archiveFinalSwiftPendingDelete", (event) => {
+				const attachment_name = $(event.currentTarget).attr("data-attachment-name");
+				if (!attachment_name) return;
+				this.deleted_attachment_names.add(attachment_name);
+				this.render_operation_documents();
+			});
 
-					const $button =
-						$(
-							event.currentTarget
-						);
+		// Undo Final Swift deletion
+		$panel
+			.find(".archive-undo-final-swift-delete")
+			.off(".archiveFinalSwiftPendingDelete")
+			.on("click.archiveFinalSwiftPendingDelete", (event) => {
+				const attachment_name = $(event.currentTarget).attr("data-attachment-name");
+				if (!attachment_name) return;
+				this.deleted_attachment_names.delete(attachment_name);
+				this.render_operation_documents();
+			});
 
+		// Legacy immediate remove handlers (kept for safety)
+		$panel
+			.find(".archive-remove-shared-document")
+			.off(".archiveRemoveOperationDocument")
+			.on("click.archiveRemoveOperationDocument", (event) => {
+				const $button = $(event.currentTarget);
+				this.confirm_remove_operation_document({
+					shared_document_name: $button.attr("data-shared-document-name"),
+					file_name: $button.attr("data-file-name"),
+					is_final_swift: false,
+					$button,
+				});
+			});
 
-					this.confirm_remove_operation_document(
-						{
-							shared_document_name:
-								$button.attr(
-									"data-shared-document-name"
-								),
-
-							file_name:
-								$button.attr(
-									"data-file-name"
-								),
-
-							is_final_swift:
-								false,
-
-							$button:
-								$button,
-						}
-					);
-				}
-			);
-
-
-		// ========================================================
-		// Remove Final Swift
-		// ========================================================
-
-		$list
-			.find(
-				".archive-remove-final-swift"
-			)
-			.off(
-				".archiveRemoveOperationDocument"
-			)
-			.on(
-				"click.archiveRemoveOperationDocument",
-				(event) => {
-
-					const $button =
-						$(
-							event.currentTarget
-						);
-
-
-					this.confirm_remove_operation_document(
-						{
-							attachment_name:
-								$button.attr(
-									"data-attachment-name"
-								),
-
-							file_name:
-								$button.attr(
-									"data-file-name"
-								),
-
-							is_final_swift:
-								true,
-
-							$button:
-								$button,
-						}
-					);
-				}
-			);
+		$panel
+			.find(".archive-remove-final-swift")
+			.off(".archiveRemoveOperationDocument")
+			.on("click.archiveRemoveOperationDocument", (event) => {
+				const $button = $(event.currentTarget);
+				this.confirm_remove_operation_document({
+					attachment_name: $button.attr("data-attachment-name"),
+					file_name: $button.attr("data-file-name"),
+					is_final_swift: true,
+					$button,
+				});
+			});
 	}
 
 
@@ -6678,12 +6369,30 @@ $list
 						|| []
 					);
 
+				this.invoice_documents_limit =
+					Number(
+						result.group
+							.invoice_documents_limit
+						|| this.invoice_documents_limit
+						|| 10
+					);
+
+				this.previous_notice_documents_limit =
+					Number(
+						result.group
+							.previous_notice_documents_limit
+						|| this.previous_notice_documents_limit
+						|| 10
+					);
 
 				this.shared_documents_limit =
 					Number(
 						result.group
 							.shared_documents_limit
-						|| 10
+						|| (
+							this.invoice_documents_limit
+							+ this.previous_notice_documents_limit
+						)
 					);
 			}
 
@@ -7055,9 +6764,13 @@ $list
 
 
 			for (
-				const file
+				const entry
 				of this.pending_shared_files
 			) {
+				const file = entry && entry.file ? entry.file : entry;
+				const document_role = this.normalize_shared_doc_role(
+					entry?.document_role
+				);
 
 				const result =
 					await this.upload_file_once(
@@ -7065,9 +6778,10 @@ $list
 					);
 
 
-				uploaded.push(
-					result
-				);
+				uploaded.push({
+					...result,
+					document_role,
+				});
 			}
 
 
@@ -7945,6 +7659,10 @@ $list
 			Boolean(
 				this.deleted_shared_document_names
 					?.size
+			)
+			||
+			Boolean(
+				this.get_reclassify_shared_documents_payload().length
 			);
 
 
@@ -8342,6 +8060,14 @@ $list
 				this.deleted_shared_document_names.size
 			);
 
+		const reclassify_shared_documents =
+			this.get_reclassify_shared_documents_payload();
+
+		const has_pending_shared_reclassifications =
+			Boolean(
+				reclassify_shared_documents.length
+			);
+
 
 		// ========================================================
 		// Shared Documents permission
@@ -8352,6 +8078,8 @@ $list
 				has_pending_shared_documents
 				||
 				has_pending_shared_deletions
+				||
+				has_pending_shared_reclassifications
 			)
 			&&
 			!can_manage_attachments
@@ -8363,7 +8091,7 @@ $list
 
 				message:
 					__(
-						"ليس لديك صلاحية إضافة أو حذف مستندات العملية."
+						"ليس لديك صلاحية إضافة أو حذف أو تعديل تصنيف مستندات العملية."
 					),
 
 				indicator:
@@ -8470,6 +8198,10 @@ $list
 			!has_pending_re_extraction
 			&&
 			!has_pending_shared_documents
+			&&
+			!has_pending_shared_deletions
+			&&
+			!has_pending_shared_reclassifications
 			&&
 			!can_edit
 			&&
@@ -8837,6 +8569,9 @@ $list
 									this.deleted_shared_document_names
 								),
 
+							reclassify_shared_documents:
+								reclassify_shared_documents,
+
 							file_id:
 								pending_upload.file_id,
 
@@ -8894,6 +8629,9 @@ $list
 								Array.from(
 									this.deleted_shared_document_names
 								),
+
+							reclassify_shared_documents:
+								reclassify_shared_documents,
 
 							new_attachments:
 								uploaded,
@@ -8964,12 +8702,30 @@ $list
 						|| []
 					);
 
+				this.invoice_documents_limit =
+					Number(
+						result.group
+							.invoice_documents_limit
+						|| this.invoice_documents_limit
+						|| 10
+					);
+
+				this.previous_notice_documents_limit =
+					Number(
+						result.group
+							.previous_notice_documents_limit
+						|| this.previous_notice_documents_limit
+						|| 10
+					);
 
 				this.shared_documents_limit =
 					Number(
 						result.group
 							.shared_documents_limit
-						|| 10
+						|| (
+							this.invoice_documents_limit
+							+ this.previous_notice_documents_limit
+						)
 					);
 			}
 
@@ -9035,6 +8791,8 @@ $list
 				[];
 
 			this.deleted_shared_document_names.clear();
+			this.reclassified_shared_document_roles.clear();
+			this._dragging_shared_item = null;
 			// ========================================================
 			// Re-extraction successfully committed
 			// ========================================================
@@ -9082,10 +8840,12 @@ $list
 
 			else if (
 				has_pending_shared_documents
+				||
+				has_pending_shared_reclassifications
 			) {
 
 				success_message =
-					`تم حفظ المستندات المشتركة للعملية ${this.operation.name}`;
+					`تم حفظ مستندات العملية ${this.operation.name}`;
 			}
 
 

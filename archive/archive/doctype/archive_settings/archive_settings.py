@@ -17,7 +17,15 @@ GENERAL_SETTINGS_SCALAR_FIELDS = (
 	"bank_transfer_rate_min",
 	"bank_transfer_rate_max",
 	"enable_sender_account_validation",
+	"max_operation_invoice_documents",
+	"max_operation_previous_notice_documents",
 )
+
+_GENERAL_FIELD_DEFAULTS = {
+	"enable_sender_account_validation": 0,
+	"max_operation_invoice_documents": 10,
+	"max_operation_previous_notice_documents": 10,
+}
 
 _BACKUP_FIELD_DEFAULTS = {
 	"backup_enabled": 0,
@@ -41,6 +49,8 @@ _RATE_LIMIT_FIELDS = {
 
 _CHECK_OR_INT_FIELDS = {
 	"enable_sender_account_validation",
+	"max_operation_invoice_documents",
+	"max_operation_previous_notice_documents",
 	"backup_enabled",
 	"backup_require_mount",
 	"backup_enable_retention",
@@ -309,6 +319,38 @@ def get_sender_account_validation_payload() -> dict:
 	}
 
 
+DEFAULT_MAX_OPERATION_INVOICE_DOCUMENTS = 10
+DEFAULT_MAX_OPERATION_PREVIOUS_NOTICE_DOCUMENTS = 10
+
+
+def get_operation_document_limits() -> dict:
+	"""
+	Read configurable per-bucket shared document limits from Archive Settings.
+	Defaults to 10 for invoice documents and 10 for previous notice documents.
+	"""
+	def _read_positive_int(fieldname: str, default: int) -> int:
+		try:
+			raw = frappe.db.get_single_value("Archive Settings", fieldname, cache=False)
+			val = cint(raw)
+			return val if val >= 1 else default
+		except Exception:
+			return default
+
+	invoice_limit = _read_positive_int(
+		"max_operation_invoice_documents",
+		DEFAULT_MAX_OPERATION_INVOICE_DOCUMENTS,
+	)
+	previous_notice_limit = _read_positive_int(
+		"max_operation_previous_notice_documents",
+		DEFAULT_MAX_OPERATION_PREVIOUS_NOTICE_DOCUMENTS,
+	)
+	return {
+		"invoice": invoice_limit,
+		"previous_notice": previous_notice_limit,
+		"total": invoice_limit + previous_notice_limit,
+	}
+
+
 def validate_bank_transfer_rate_value(
 	bank_transfer_rate,
 	*,
@@ -370,6 +412,7 @@ class ArchiveSettings(Document):
 			self.validate_default_fiscal_year()
 			self.validate_saudi_customer_rate_limits()
 			self.validate_bank_transfer_rate_limits()
+			self.validate_operation_document_limits()
 			self.validate_final_swift_banks()
 			return
 
@@ -379,10 +422,36 @@ class ArchiveSettings(Document):
 			self.validate_default_fiscal_year()
 			self.validate_saudi_customer_rate_limits()
 			self.validate_bank_transfer_rate_limits()
+			self.validate_operation_document_limits()
 			self.validate_final_swift_banks()
 
 		if backup_changed:
 			self.validate_backup_settings(backup_changed)
+
+	def validate_operation_document_limits(self):
+		inv_raw = self.get("max_operation_invoice_documents")
+		if inv_raw is None or cstr(inv_raw).strip() == "":
+			self.max_operation_invoice_documents = DEFAULT_MAX_OPERATION_INVOICE_DOCUMENTS
+		else:
+			inv_val = cint(inv_raw)
+			if inv_val < 1 or inv_val > 200:
+				frappe.throw(
+					_("الحد الأقصى لملفات فاتورة العملية يجب أن يكون رقماً صحيحاً بين 1 و 200."),
+					frappe.ValidationError,
+				)
+			self.max_operation_invoice_documents = inv_val
+
+		prev_raw = self.get("max_operation_previous_notice_documents")
+		if prev_raw is None or cstr(prev_raw).strip() == "":
+			self.max_operation_previous_notice_documents = DEFAULT_MAX_OPERATION_PREVIOUS_NOTICE_DOCUMENTS
+		else:
+			prev_val = cint(prev_raw)
+			if prev_val < 1 or prev_val > 200:
+				frappe.throw(
+					_("الحد الأقصى لملفات الإشعار السابق يجب أن يكون رقماً صحيحاً بين 1 و 200."),
+					frappe.ValidationError,
+				)
+			self.max_operation_previous_notice_documents = prev_val
 
 	def _enforce_section_permissions(self) -> tuple[bool, bool, bool, list[str]]:
 		from archive.services.backup_manager import (
@@ -440,11 +509,18 @@ class ArchiveSettings(Document):
 		# Detect changes in General settings section
 		general_changed = False
 		for fn in GENERAL_SETTINGS_SCALAR_FIELDS:
-			db_val = _normalize_setting_compare(fn, existing_singles.get(fn))
 			new_val = _normalize_setting_compare(fn, self.get(fn))
-			if db_val != new_val:
-				general_changed = True
-				break
+			if fn not in existing_singles and fn in _GENERAL_FIELD_DEFAULTS:
+				empty_val = _normalize_setting_compare(fn, None)
+				default_val = _normalize_setting_compare(fn, _GENERAL_FIELD_DEFAULTS.get(fn))
+				if new_val not in (empty_val, default_val):
+					general_changed = True
+					break
+			else:
+				db_val = _normalize_setting_compare(fn, existing_singles.get(fn))
+				if db_val != new_val:
+					general_changed = True
+					break
 
 		if not general_changed:
 			db_banks = [
