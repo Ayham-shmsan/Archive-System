@@ -1867,6 +1867,8 @@ body[data-route="archive-operations"] .main-section > #body,
 }
 
 .archive-operations-table .ao-merged-primary {
+	font-weight: var(--archive-font-weight-semibold);
+	color: var(--archive-color-text-heading);
 	line-height: 1.35;
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -1896,8 +1898,8 @@ body[data-route="archive-operations"] .main-section > #body,
 }
 
 .archive-operations-table .ao-merged-swift {
-	font-weight: 700;
-	color: #475569;
+	font-weight: 500;
+	color: #64748b;
 }
 
 .archive-operations-page .ao-col-mode-badge {
